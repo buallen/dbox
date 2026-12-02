@@ -19,12 +19,23 @@
 
 ## 安装
 
+**最省事：让你的 AI 装。** 在 Claude Code 或 Codex 里说一句：
+
+> 帮我装好 dbox：https://github.com/buallen/dbox ，按仓库里的 SETUP.md 做。
+
+它会自己装好、探测本机 agent、写配置、自检，只在需要你本人的地方（比如在浏览器里登录 Lark）停下来问你。
+
+自己装也很快：
+
 ```sh
 git clone https://github.com/buallen/dbox.git
 cd dbox
 pipx install --editable .          # 装进独立 venv，dbox 命令软链到 ~/.local/bin
-dbox doctor                        # 环境自检：python 版本、宽字符终端、lark-cli/gh/claude 是否在 PATH
+dbox                               # 第一次运行会自动设置（探测 Claude Code / Codex、写配置、自检）
 ```
+
+agent 跑在你自己电脑上：装了 Claude Code 就驱动 Claude Code，只装了 Codex 就驱动 Codex（GPT）。无人值守运行，
+Claude 用 `bypassPermissions`，Codex 用 `--yolo`，都可以在 [配置](docs/config.md) 里改。
 
 需要 Python 3.11+；核心功能没有第三方依赖（标准库 `curses`/`sqlite3`/`tomllib`）。Lark 机器人额外需要
 `lark-oapi`：`pipx install --editable '.[lark]'`。渲染截图/卡片示意图需要 Pillow，日常使用不需要。
@@ -51,6 +62,7 @@ dbox                      # 进终端界面（等同 dbox tui）
 | `dbox run <id>` | 对一项派 agent 跑一轮，报告回写到这项 |
 | `dbox autopilot --once` | 跑一轮自治：刷新 → 生成选项 → 策略允许的直接执行 → 汇总「已自动处理 N 项 / 需要你决定 M 项」 |
 | `dbox lark push` / `dbox lark serve` | 推卡片 / 启动机器人监听 |
+| `dbox init [--json]` | 一次性设置：探测本机 agent、写配置、建数据目录、自检（第一次运行 `dbox` 时会自动做） |
 | `dbox doctor` | 环境自检 |
 
 加 `--data <目录>` 可以指定数据目录（默认 XDG：`~/.local/share/dbox`）。
@@ -143,7 +155,9 @@ cmd = "/path/to/your-engine"
 
 判定矩阵和每条理由见 [docs/autonomy.md](docs/autonomy.md)。
 
-## Lark 版
+## Lark 版（可选）
+
+不配也完全能用：终端版就是完整的 dbox。想在手机上点卡片做决定时再配。
 
 ![Lark 卡片示意](docs/assets/lark-card.png)
 
@@ -153,9 +167,10 @@ cmd = "/path/to/your-engine"
 
 接起来三步：
 
-1. **申请自建应用**（[Lark 开发者后台](https://open.larksuite.com/app)，飞书国内版是 open.feishu.cn），
-   权限勾 `im:message`、`im:message:send_as_bot`，要发图片/文件再加 `im:resource`；事件订阅选长连接
-   （WebSocket，不需要公网回调），订阅 `im.message.receive_v1`。
+1. **建一个你自己的 DBox 机器人**（每人一个，卡片只推给自己，不共享凭证）：在
+   [Lark 开发者后台](https://open.larksuite.com/app)（飞书国内版是 open.feishu.cn）建企业自建应用、命名 DBox、
+   加「机器人」能力；权限勾 `im:message`、`im:message:send_as_bot`、`contact:user.id:readonly`；事件订阅选长连接
+   （WebSocket，不需要公网回调），订阅 `im.message.receive_v1`；发布版本。逐项清单见 [docs/lark.md](docs/lark.md)。
 2. **配凭证**（App Secret 不写进文件，配一条取密钥的命令）：
 
    ```toml
@@ -168,6 +183,7 @@ cmd = "/path/to/your-engine"
 
    ```sh
    pipx install --editable '.[lark]'
+   dbox lark whoami --email you@example.com --save   # 查出你在自己机器人下的 open_id
    dbox lark preview D01 --json      # 本地看卡片长什么样，不联网
    dbox lark push --dry-run          # 看这轮会推哪些事项
    dbox lark serve                   # 常驻监听，Ctrl-C 退出
@@ -220,8 +236,9 @@ python scripts/migrate_legacy.py --from ~/claude-sessions/decision-box --to ~/.l
 
 **支持 Slack/Telegram 吗？** 现在只有 Lark；`dbox/notify/base.py` 留了通知通道接口，但没有别的实现。
 
-**模型调用会花钱吗？** 默认 `[models.claude] order = []` 和 `[models.gpt] order = []` 都是空的，在你
-自己配模型池之前，`dbox run` / `dbox think` 直接返回 `pool_exhausted`，不会碰任何真实模型调用。
+**模型调用会花钱吗？** dbox 不自带模型，用的是你本机 Claude Code 或 Codex 的登录和额度，跟你平时直接用它们
+一样计费。`dbox init` 会把模型池设成该命令行的默认模型；手工安装、没跑过 init 时模型池是空的，
+`dbox run` / `dbox think` 直接返回 `pool_exhausted`，不会发起任何模型调用。
 
 **agent 会不会偷偷替我发消息？** 平衡档位下只有对方在 `[contacts] whitelist` 里才会自动发，而这份
 名单默认是空的；含日期/金额的回复任何档位都要你确认。所有自动执行过的动作都会在事项历史里留一条
@@ -275,13 +292,24 @@ does the legwork and proposes up to 3 options you pick by number — only the ge
 
 ### Install
 
+**Easiest: let your AI do it.** In Claude Code or Codex, say:
+
+> Set up dbox for me: https://github.com/buallen/dbox — follow its SETUP.md.
+
+It installs, detects your local agent, writes the config and checks everything, stopping only where
+it needs you (like signing in to Lark in your browser).
+
+By hand:
+
 ```sh
 git clone https://github.com/buallen/dbox.git
 cd dbox
 pipx install --editable .
-dbox doctor
-DBOX_LANG=en dbox --help
+dbox                     # first run sets itself up (detects Claude Code / Codex, writes config, checks)
 ```
+
+The agent runs on your own machine: Claude Code if you have it, otherwise Codex (GPT). It runs
+unattended — Claude with `bypassPermissions`, Codex with `--yolo` — both configurable.
 
 Python 3.11+, no third-party dependencies for the core. The Lark bot needs `lark-oapi`
 (`pipx install --editable '.[lark]'`); Pillow is only needed to render screenshots.
@@ -327,11 +355,15 @@ Three tiers — `conservative` / `balanced` (default) / `aggressive`, set global
 
 Full decision matrix: [docs/autonomy.md](docs/autonomy.md).
 
-### Lark edition
+### Lark edition (optional)
 
-Create a custom app (scopes: `im:message`, `im:message:send_as_bot`, plus `im:resource` for
-attachments), subscribe to `im.message.receive_v1` over the WebSocket long connection, then put
-`app_id` and an `app_secret_cmd` in your config and run `dbox lark serve`. Cards carry a title, a
+Entirely optional — the terminal app is the complete dbox. Set this up only if you want to decide from cards on your phone.
+
+Everyone creates their **own** DBox bot — a custom app with the Bot capability and the scopes
+`im:message`, `im:message:send_as_bot`, `contact:user.id:readonly` (plus `im:resource` for
+attachments), subscribed to `im.message.receive_v1` over the WebSocket long connection. Put `app_id`
+and an `app_secret_cmd` in your config, run `dbox lark whoami --email you@example.com --save`, then
+`dbox lark serve`. Or let your AI walk you through it (SETUP.md, step 6). Cards carry a title, a
 one-line summary, source links, numbered option buttons, and an always-present `0 关闭此项` / later
 pair; replying `1`–`3` in the thread does the same thing as clicking. Setup and current limitations:
 [docs/lark.md](docs/lark.md).
@@ -353,8 +385,9 @@ directory without touching the old install, so both can run side by side. See
 
 **Slack/Telegram?** Lark only for now; `dbox/notify/base.py` is the seam another channel would plug into.
 
-**Does it call paid models by default?** No — both model pools default to `[]`, so `dbox run` and
-`dbox think` return `pool_exhausted` until you configure one.
+**Does it cost anything?** dbox brings no model of its own: it uses your local Claude Code or Codex
+login and quota, billed like your normal use. `dbox init` points the pool at that CLI's default
+model; without init the pools are empty and `dbox run` / `dbox think` return `pool_exhausted`.
 
 **How are the screenshots made?** `python tools/shot.py 120 42 out.png main` renders a frame through
 a fake curses window; `--demo` regenerates the README asset set from built-in anonymized data.

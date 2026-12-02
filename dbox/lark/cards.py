@@ -27,27 +27,28 @@ import re
 from typing import Any, Sequence
 
 from ..watchers import base as watchers_base
+from ..i18n import tr
 
 DESCRIPTION_MAX_CHARS = 60
 DETAIL_MAX_CHARS = 120
 MAX_RENDERED_OPTIONS = 3
 MAX_LIST_ROWS = 15
-NO_LINKS_LABEL = "来源：手动添加"
+NO_LINKS_LABEL = tr("来源：手动添加", "source: added by hand")
 
 # The number that always closes the item, on the button and in the thread.
 CLOSE_NUMBER = "0"
-CLOSE_LABEL = f"{CLOSE_NUMBER} 关闭此项"
-SNOOZE_LABEL = "稍后"
+CLOSE_LABEL = tr(f"{CLOSE_NUMBER} 关闭此项", f"{CLOSE_NUMBER} Close this item")
+SNOOZE_LABEL = tr("稍后", "Later")
 
 STATUS_LABEL: dict[str, str] = {
-    "todo": "轮到我", "waiting": "等对方", "snoozed": "暂缓", "done": "已完成", "archived": "已关闭",
+    "todo": tr("轮到我", "my turn"), "waiting": tr("等对方", "waiting"), "snoozed": tr("暂缓", "snoozed"), "done": tr("已完成", "done"), "archived": tr("已关闭", "closed"),
 }
 
 # The three groups `/dbox list` shows, in the order a card lists them — the
 # same vocabulary as the TUI's tabs (`dbox/tui/app.py:TABS`).
-GROUP_MINE = "轮到我"
-GROUP_RUNNING = "执行中"
-GROUP_WAITING = "等对方"
+GROUP_MINE = tr("轮到我", "My turn")
+GROUP_RUNNING = tr("执行中", "Running")
+GROUP_WAITING = tr("等对方", "Waiting")
 
 # One Lark card header color per `dbox.models.Kind` value.
 KIND_TEMPLATE: dict[str, str] = {
@@ -58,6 +59,14 @@ KIND_TEMPLATE: dict[str, str] = {
     "评审": "indigo",
 }
 DEFAULT_TEMPLATE = "grey"
+
+
+_KIND_EN = {"跟进": "follow-up", "执行": "execute", "回复": "reply", "决定": "decide", "评审": "review"}
+
+
+def _kind_label(kind: Any) -> Any:
+    """事项类型数据里存中文；英文卡片只在显示时翻译。"""
+    return tr(kind, _KIND_EN.get(kind, kind)) if kind else kind
 
 
 def _esc(text: Any) -> str:
@@ -97,7 +106,7 @@ def _label_from_url(url: str) -> str:
     if jira:
         return f"Jira {jira.group(1)}"
     host = re.sub(r"^https?://(?:www\.)?([^/]+).*$", r"\1", url)
-    return host or "链接"
+    return host or tr("链接", "link")
 
 
 def _source_links(item: dict[str, Any], *, jira_base: str = "", limit: int = 3) -> list[str]:
@@ -136,7 +145,7 @@ def _source_links(item: dict[str, Any], *, jira_base: str = "", limit: int = 3) 
             linked.append((f"PR {repo}#{number}",
                            f"[PR {repo}#{number}](https://github.com/{repo}/pull/{number})"))
         else:
-            kind = watchers_base.WATCH_LABELS.get(wtype, wtype or "来源")
+            kind = watchers_base.WATCH_LABELS.get(wtype, wtype or tr("来源", "source"))
             plain.append((kind, _esc(watchers_base.watch_label(wtype, _clip(str(watch.get("label") or ""), 24)))))
 
     out, seen = [], set()
@@ -167,7 +176,7 @@ def _header_title(item: dict[str, Any]) -> str:
     """`P1 · D12 · 回复` — priority, id and kind, in that order. The item's own
     title is *not* here: it goes in the body as the one-sentence description,
     where it has room to be read (a Lark header truncates hard on a phone)."""
-    parts = [item.get("priority"), item.get("id"), item.get("kind")]
+    parts = [item.get("priority"), item.get("id"), _kind_label(item.get("kind"))]
     return " · ".join(_esc(p) for p in parts if p)
 
 
@@ -175,7 +184,7 @@ def _header_subtitle(item: dict[str, Any]) -> str:
     status = item.get("status", "")
     parts = [STATUS_LABEL.get(str(status), str(status))]
     if item.get("due"):
-        parts.append(f"截止 {item['due']}")
+        parts.append(tr(f"截止 {item['due']}", f"due {item['due']}"))
     if item.get("who"):
         parts.append(str(item["who"]))
     return " · ".join(_esc(p) for p in parts if p)
@@ -202,10 +211,10 @@ def reply_hint(option_count: int) -> str:
     "1–3": a card showing one option must not invite a "2" that would come
     back as "选项只有 1 个"."""
     shown = min(max(int(option_count), 0), MAX_RENDERED_OPTIONS)
-    close = f"回 {CLOSE_NUMBER} 关闭此项"
+    close = tr(f"回 {CLOSE_NUMBER} 关闭此项", f"reply {CLOSE_NUMBER} to close")
     if shown <= 0:
         return close
-    pick = "回 1 选择" if shown == 1 else f"回 1–{shown} 选择"
+    pick = tr("回 1 选择", "reply 1 to pick") if shown == 1 else tr(f"回 1–{shown} 选择", f"reply 1–{shown} to pick")
     return f"{pick} · {close}"
 
 
@@ -231,14 +240,14 @@ def build_item_card(
     buttons = []
     shown = options[:MAX_RENDERED_OPTIONS]
     for i, option in enumerate(shown):
-        label = str(option.get("title") or option.get("label") or f"选项 {i + 1}")
+        label = str(option.get("title") or option.get("label") or tr(f"选项 {i + 1}", f"Option {i + 1}"))
         kind = "primary" if option.get("recommended") or i == 0 else "default"
         # The number goes on the button so the thread reply and the tap are
         # visibly the same choice; the title keeps its own 24-column budget.
         text = f"{i + 1} {_esc(_clip(label, 24))}"
         buttons.append(_button(text, {"dbox_action": "option", "item": item_id, "index": i}, kind=kind))
     if len(options) > MAX_RENDERED_OPTIONS:
-        buttons.append(_button("更多…", {"dbox_action": "more", "item": item_id}))
+        buttons.append(_button(tr("更多…", "More…"), {"dbox_action": "more", "item": item_id}))
     buttons.extend(_close_snooze_buttons(item_id))
     elements.append(_action_block(buttons))
     elements.append(_markdown(f"<font color='grey'>{reply_hint(len(shown))}</font>"))
@@ -255,18 +264,18 @@ def build_confirm_card(item: dict[str, Any], option: dict[str, Any], reason: str
     label = str(option.get("title") or option.get("label") or "")
     lines = [f"**{_esc(_clip(label, 80))}**"]
     for action in option.get("actions") or []:
-        lines.append(f"· {_esc(action.get('type', ''))}" + (f"：{_esc(_clip(str(action.get('text', '')), 200))}" if action.get("text") else ""))
-    lines.append(f"<font color='grey'>原因：{_esc(reason)}</font>")
+        lines.append(f"· {_esc(action.get('type', ''))}" + (tr(f"：{_esc(_clip(str(action.get('text', '')), 200))}", f": {_esc(_clip(str(action.get('text', '')), 200))}") if action.get("text") else ""))
+    lines.append(tr(f"<font color='grey'>原因：{_esc(reason)}</font>", f"<font color='grey'>why: {_esc(reason)}</font>"))
     elements = [
         _markdown("\n".join(lines)),
         _action_block([
-            _button("确认", {"dbox_action": "confirm", "item": item_id, "pending": pending_id}, kind="primary"),
-            _button("取消", {"dbox_action": "cancel", "item": item_id, "pending": pending_id}),
+            _button(tr("确认", "Confirm"), {"dbox_action": "confirm", "item": item_id, "pending": pending_id}, kind="primary"),
+            _button(tr("取消", "Cancel"), {"dbox_action": "cancel", "item": item_id, "pending": pending_id}),
         ]),
     ]
     return {
         "config": {"wide_screen_mode": True},
-        "header": _header(item, "还没有执行任何动作", "orange"),
+        "header": _header(item, tr("还没有执行任何动作", "nothing has been run yet"), "orange"),
         "elements": elements,
     }
 
@@ -278,7 +287,7 @@ def build_handled_card(item: dict[str, Any], option: dict[str, Any], results: li
         body += "\n<font color='grey'>" + _esc("；".join(r for r in results if r)) + "</font>"
     return {
         "config": {"wide_screen_mode": True},
-        "header": _header(item, "✓ 已处理", "green"),
+        "header": _header(item, tr("✓ 已处理", "✓ handled"), "green"),
         "elements": [_markdown(body)],
     }
 
@@ -292,16 +301,16 @@ def build_closed_card(item: dict[str, Any]) -> dict[str, Any]:
     title = _clip(_esc(item.get("title") or ""), DETAIL_MAX_CHARS)
     return {
         "config": {"wide_screen_mode": True},
-        "header": _header(item, "已关闭", "grey"),
-        "elements": [_markdown("**已关闭。**" + (f"\n<font color='grey'>{title}</font>" if title else ""))],
+        "header": _header(item, tr("已关闭", "closed"), "grey"),
+        "elements": [_markdown(tr("**已关闭。**", "**Closed.**") + (f"\n<font color='grey'>{title}</font>" if title else ""))],
     }
 
 
 def build_cancelled_card(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "config": {"wide_screen_mode": True},
-        "header": _header(item, "没有执行任何动作", "grey"),
-        "elements": [_markdown("已取消。")],
+        "header": _header(item, tr("没有执行任何动作", "nothing was run"), "grey"),
+        "elements": [_markdown(tr("已取消。", "Cancelled."))],
     }
 
 
@@ -316,11 +325,11 @@ def _row(item: dict[str, Any], *, with_status: bool = False) -> dict[str, Any]:
         bits.append(f"[{STATUS_LABEL.get(status, status)}]")
     bits.append(_esc(_clip(str(item.get("title") or ""), 34)))
     if item.get("due"):
-        bits.append(f"（截止 {_esc(item['due'])}）")
+        bits.append(tr(f"（截止 {_esc(item['due'])}）", f" (due {_esc(item['due'])})"))
     return {
         "tag": "div",
         "text": {"tag": "lark_md", "content": " ".join(b for b in bits if b)},
-        "extra": _button("打开", {"dbox_action": "open", "item": item_id}),
+        "extra": _button(tr("打开", "Open"), {"dbox_action": "open", "item": item_id}),
     }
 
 
@@ -346,14 +355,14 @@ def build_list_card(
         elements.append(_markdown(f"**{_esc(name)} · {len(items)}**"))
         shown += _rows(elements, items, room)
     if not elements:
-        elements.append(_markdown("没有轮到你的事项。"))
+        elements.append(_markdown(tr("没有轮到你的事项。", "Nothing is waiting on you.")))
     elif total > shown:
-        elements.append(_markdown(f"<font color='grey'>……还有 {total - shown} 项，用「/dbox search 关键词」找。</font>"))
+        elements.append(_markdown(tr(f"<font color='grey'>……还有 {total - shown} 项，用「/dbox search 关键词」找。</font>", f"<font color='grey'>…{total - shown} more; use “/dbox search keyword”.</font>")))
     else:
-        elements.append(_markdown("<font color='grey'>点「打开」看那一项的选项，或回「/dbox D编号」。</font>"))
+        elements.append(_markdown(tr("<font color='grey'>点「打开」看那一项的选项，或回「/dbox D编号」。</font>", "<font color='grey'>Tap Open to see that item's options, or reply “/dbox D-number”.</font>")))
     return {
         "config": {"wide_screen_mode": True},
-        "header": {"title": {"tag": "plain_text", "content": f"你的事项 · {total} 项"}, "template": "blue"},
+        "header": {"title": {"tag": "plain_text", "content": tr(f"你的事项 · {total} 项", f"Your items · {total}")}, "template": "blue"},
         "elements": elements,
     }
 
@@ -364,14 +373,14 @@ def build_search_card(
     """Same row format as `build_list_card()`, flat (hits span every status, so
     the status goes on the row itself) and with the count on top."""
     if not hits:
-        elements = [_markdown(f"没搜到「{_esc(query)}」。")]
+        elements = [_markdown(tr(f"没搜到「{_esc(query)}」。", f"Nothing found for “{_esc(query)}”."))]
     else:
-        elements = [_markdown(f"**搜到 {len(hits)} 项**")]
+        elements = [_markdown(tr(f"**搜到 {len(hits)} 项**", f"**{len(hits)} found**"))]
         shown = _rows(elements, hits, limit, with_status=True)
         if len(hits) > shown:
-            elements.append(_markdown(f"<font color='grey'>……还有 {len(hits) - shown} 项，加关键词缩小范围。</font>"))
+            elements.append(_markdown(tr(f"<font color='grey'>……还有 {len(hits) - shown} 项，加关键词缩小范围。</font>", f"<font color='grey'>…{len(hits) - shown} more; add a keyword to narrow it down.</font>")))
     return {
         "config": {"wide_screen_mode": True},
-        "header": {"title": {"tag": "plain_text", "content": f"搜索：{_esc(_clip(query, 40))}"}, "template": "blue"},
+        "header": {"title": {"tag": "plain_text", "content": tr(f"搜索：{_esc(_clip(query, 40))}", f"Search: {_esc(_clip(query, 40))}")}, "template": "blue"},
         "elements": elements,
     }

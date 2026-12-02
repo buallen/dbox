@@ -76,6 +76,18 @@ GitHub PR watcher（`dbox/watchers/github_pr.py`）用的 CLI 配置。
 |---|---|---|
 | `claude.home` | `"~/.claude"` | `claude_session` watcher 读取会话记录的目录 |
 | `claude.cli` | `"claude"` | `dbox run` / `dbox think` 实际调用的可执行文件名/路径（测试里会换成一个假命令） |
+| `claude.permission_mode` | `"bypassPermissions"` | `dbox run` 传给 Claude Code 的 `--permission-mode`：默认不弹权限确认（无人值守）；想保守可改 `acceptEdits` / `default` |
+
+## `[codex]`
+
+模型池为 `gpt` 时（`agent.pool = "gpt"`），dbox 驱动本地的 Codex CLI（`codex exec`）来出选项和执行（`dbox/agents/backends.py`）。
+
+| 键 | 默认值 | 说明 |
+|---|---|---|
+| `codex.cli` | `"codex"` | Codex CLI 的可执行文件名/路径 |
+| `codex.sandbox` | `"yolo"` | `"yolo"`：不用沙箱、不弹审批（`codex exec --yolo`）；也可填 `read-only` / `workspace-write` / `danger-full-access` |
+
+模型名写 `"default"` 表示用该命令行自己的默认模型（`dbox init` 的默认做法，不会写死过时的型号）。
 
 ## `[engine]`
 

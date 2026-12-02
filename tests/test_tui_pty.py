@@ -137,6 +137,7 @@ def child_env(home: Path) -> dict[str, str]:
     env.update({
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / ".config"),
+        "DBOX_NO_INIT": "1",
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "TERM": "xterm-256color",
         "LANG": "en_US.UTF-8",

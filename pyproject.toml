@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dbox"
-version = "0.2.1"
+version = "0.3.0"
 description = "Decision box: a terminal + Lark inbox for the things that are waiting on you, with an agent that does the legwork."
 readme = "README.md"
 license = {text = "MIT"}

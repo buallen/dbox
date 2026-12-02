@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import os
 import json
 import locale
@@ -80,58 +81,220 @@ def build_parser() -> argparse.ArgumentParser:
                                 help=i18n.t("opt.lark.preview.png.help"))
     lark_sub.add_parser("serve", help=i18n.t("cmd.lark.serve.help"))
     lark_sub.add_parser("status", help=i18n.t("cmd.lark.status.help"))
+    whoami = lark_sub.add_parser("whoami", help=i18n.tr(
+        "用邮箱查你在自己的 DBox 机器人下的 open_id（--save 写进配置）",
+        "look up your open_id under your own DBox bot by email (--save writes it to the config)"))
+    whoami.add_argument("--email", required=True)
+    whoami.add_argument("--save", action="store_true")
     push_parser = lark_sub.add_parser("push", help=i18n.t("cmd.lark.push.help"))
     push_parser.add_argument("--limit", type=int, default=10, help=i18n.t("opt.lark.push.limit.help"))
     push_parser.add_argument("--dry-run", action="store_true", help=i18n.t("opt.lark.push.dry_run.help"))
     push_parser.add_argument("--force", action="store_true", help=i18n.t("opt.lark.push.force.help"))
 
     sub.add_parser("doctor", help=i18n.t("cmd.doctor.help"))
+
+    init_parser = sub.add_parser("init", help=i18n.tr(
+        "一次性设置：探测本机 agent（Claude Code / Codex）、写配置、建数据目录、自检；不交互，适合交给 AI 执行",
+        "one-shot setup: detect the local agent (Claude Code / Codex), write config, create the data dir, "
+        "run checks; non-interactive, made for an AI assistant to run"))
+    init_parser.add_argument("--agent", choices=["auto", "claude", "codex"], default="auto",
+                             help=i18n.tr("用哪个本地 agent（默认自动：有 claude 用 claude，否则 codex）",
+                                          "which local agent (default auto: claude if present, else codex)"))
+    init_parser.add_argument("--model", action="append", default=None,
+                             help=i18n.tr("模型，可重复，按顺序降级；默认用命令行自己的默认模型",
+                                          "model, repeatable, in fallback order; default: the CLI's own default"))
+    init_parser.add_argument("--lang", choices=["zh", "en"], default=None)
+    init_parser.add_argument("--github-user", default=None)
+    init_parser.add_argument("--jira-url", default=None)
+    init_parser.add_argument("--lark-user-id", default=None,
+                             help=i18n.tr("Lark 卡片推给谁（你的 open_id）", "who Lark cards go to (your open_id)"))
+    init_parser.add_argument("--lark-app-id", default=None)
+    init_parser.add_argument("--lark-secret-cmd", default=None,
+                             help=i18n.tr("一条输出 App Secret 的命令（不写明文）",
+                                          "a command that prints the app secret (never the secret itself)"))
+    init_parser.add_argument("--force", action="store_true",
+                             help=i18n.tr("覆盖已有配置文件", "overwrite an existing config file"))
+    init_parser.add_argument("--json", action="store_true",
+                             help=i18n.tr("结果输出成一行 JSON（给 AI 读）", "print the result as one JSON line (for an AI)"))
     return parser
 
 
-def _doctor_checks(cfg: dict) -> list[tuple[str, bool, str | None]]:
-    checks: list[tuple[str, bool, str | None]] = [
-        ("python", sys.version_info >= (3, 11), i18n.t("doctor.hint.python")),
-    ]
+# (name, passed, hint, required). Optional ones never fail `dbox doctor`:
+# someone who doesn't use Lark or GitHub (finance, HR…) still gets a green run.
+def _doctor_checks(cfg: dict) -> list[tuple[str, bool, str | None, bool]]:
+    from .agents import backends as backends_mod
 
+    checks: list[tuple[str, bool, str | None, bool]] = [
+        ("python", sys.version_info >= (3, 11), i18n.t("doctor.hint.python"), True),
+    ]
     try:
         enc = locale.getpreferredencoding(False)
     except Exception:  # noqa: BLE001 - locale lookup failing must not crash doctor
         enc = ""
-    checks.append(("curses_wide_char", enc.lower().replace("-", "") == "utf8", i18n.t("doctor.hint.locale")))
+    checks.append(("curses_wide_char", enc.lower().replace("-", "") == "utf8", i18n.t("doctor.hint.locale"), True))
+
+    pool = str((cfg.get("agent") or {}).get("pool") or "claude")
+    agent = backends_mod.agent_cli(cfg, pool)
+    backend = backends_mod.backend_for(pool)
+    checks.append((f"agent ({backend})", shutil.which(agent) is not None,
+                   i18n.tr(f"装好 {agent} 并登录；或在配置里换模型池（agent.pool = claude / gpt）",
+                           f"install {agent} and sign in, or switch pools (agent.pool = claude / gpt)"), True))
+    order = ((cfg.get("models") or {}).get(pool) or {}).get("order") or []
+    checks.append(("models", bool(order),
+                   i18n.tr(f"模型池 {pool} 是空的：跑 dbox init，或在 [models.{pool}] order 里填模型（\"default\" = 用命令行默认模型）",
+                           f"pool {pool} is empty: run dbox init, or set [models.{pool}] order (\"default\" = the CLI's default model)"), True))
 
     lark_cli = cfg.get("lark", {}).get("cli", "lark-cli")
-    checks.append(("lark-cli", shutil.which(lark_cli) is not None, i18n.t("doctor.hint.lark_cli", cli=lark_cli)))
-
-    claude_cli = cfg.get("claude", {}).get("cli", "claude")
-    checks.append(("claude", shutil.which(claude_cli) is not None, i18n.t("doctor.hint.claude_cli", cli=claude_cli)))
-
+    checks.append(("lark-cli", shutil.which(lark_cli) is not None, i18n.t("doctor.hint.lark_cli", cli=lark_cli), False))
     gh_cli = cfg.get("github", {}).get("cli", "gh")
-    checks.append(("gh", shutil.which(gh_cli) is not None, i18n.t("doctor.hint.gh_cli", cli=gh_cli)))
-
-    checks.append(("font", True, i18n.t("doctor.hint.font")))
+    checks.append(("gh", shutil.which(gh_cli) is not None, i18n.t("doctor.hint.gh_cli", cli=gh_cli), False))
+    checks.append(("font", True, i18n.t("doctor.hint.font"), False))
     return checks
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    checks: list[tuple[str, bool, str | None]] = []
+    checks: list[tuple[str, bool, str | None, bool]] = []
     try:
         cfg = config_mod.load()
-        checks.append(("config", True, None))
+        checks.append(("config", True, None, True))
     except config_mod.ConfigError as exc:
         cfg = config_mod.DEFAULTS
-        checks.append(("config", False, str(exc)))
+        checks.append(("config", False, str(exc), True))
 
     checks += _doctor_checks(cfg)
 
     ok = True
-    for name, passed, hint in checks:
-        mark = i18n.t("doctor.ok") if passed else i18n.t("doctor.fail")
+    for name, passed, hint, required in checks:
+        mark = i18n.t("doctor.ok") if passed else (i18n.t("doctor.fail") if required
+                                                     else i18n.tr("未装（可选）", "missing (optional)"))
         print(f"{name}: {mark}")
         if hint and (not passed or name == "font"):
             print(f"  {hint}")
-        ok = ok and passed
+        ok = ok and (passed or not required)
     return 0 if ok else 1
+
+
+def _toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    return json.dumps(str(value), ensure_ascii=False)     # a TOML basic string
+
+
+def render_config(tables: dict[str, dict]) -> str:
+    """`{"": {top-level keys}, "agent": {...}, "models.claude": {...}}` → TOML text."""
+    lines = ["# dbox config — written by `dbox init`; reference: docs/config.md", ""]
+    for key, value in (tables.get("") or {}).items():
+        lines.append(f"{key} = {_toml_value(value)}")
+    for table, values in tables.items():
+        if table == "" or not values:
+            continue
+        lines += ["", f"[{table}]"] + [f"{k} = {_toml_value(v)}" for k, v in values.items()]
+    return "\n".join(lines) + "\n"
+
+
+def set_config_value(table: str, key: str, value) -> None:
+    """Set one key in the config file, keeping everything else."""
+    import tomllib
+    path = paths_mod.config_file()
+    data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data.setdefault(table, {})[key] = value
+    tables: dict[str, dict] = {"": {}}
+
+    def flatten(prefix: str, node: dict) -> None:
+        scalars = {k: v for k, v in node.items() if not isinstance(v, dict)}
+        if prefix:
+            tables[prefix] = scalars
+        else:
+            tables[""] = scalars
+        for k, v in node.items():
+            if isinstance(v, dict):
+                flatten(f"{prefix}.{k}" if prefix else k, v)
+
+    flatten("", data)
+    text = render_config(tables)
+    config_mod._validate(tomllib.loads(text))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    """Non-interactive first-time setup, meant to be run by an AI assistant
+    following SETUP.md. Never asks anything; reports what it did and what's
+    still missing (as JSON with --json)."""
+    detected = {name: shutil.which(name) is not None for name in ("claude", "codex", "lark-cli", "gh")}
+    agent = args.agent
+    if agent == "auto":
+        agent = "claude" if detected["claude"] else ("codex" if detected["codex"] else "")
+    report: dict = {"detected": detected, "agent": agent or None}
+    if not agent:
+        report.update(ok=False, error=i18n.tr(
+            "本机没有找到 Claude Code（claude）或 Codex（codex）。先装其中一个并登录，再跑 dbox init。",
+            "Neither Claude Code (claude) nor Codex (codex) is on PATH. Install and sign in to one, then rerun dbox init."))
+        print(json.dumps(report, ensure_ascii=False) if args.json else report["error"])
+        return 2
+    pool = "claude" if agent == "claude" else "gpt"
+    models = args.model or ["default"]
+    tables: dict[str, dict] = {"": {}, "agent": {"pool": pool}, f"models.{pool}": {"order": models}}
+    if args.lang:
+        tables[""]["lang"] = args.lang
+    if args.github_user:
+        tables["github"] = {"user": args.github_user}
+    if args.jira_url:
+        tables["jira"] = {"base_url": args.jira_url}
+    lark = {k: v for k, v in (("user_id", args.lark_user_id), ("app_id", args.lark_app_id),
+                               ("app_secret_cmd", args.lark_secret_cmd)) if v}
+    if lark:
+        tables["lark"] = lark
+
+    path = paths_mod.config_file()
+    report["config_path"] = str(path)
+    if path.exists() and not args.force:
+        report["config_written"] = False
+        report["note"] = i18n.tr("配置文件已存在，没有覆盖（要覆盖加 --force）",
+                                 "config already exists; left untouched (add --force to overwrite)")
+    else:
+        text = render_config(tables)
+        config_mod._validate(__import__("tomllib").loads(text))      # never write a config dbox would reject
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        report["config_written"] = True
+    try:
+        cfg = config_mod.load()
+    except config_mod.ConfigError as exc:
+        report.update(ok=False, error=str(exc))
+        print(json.dumps(report, ensure_ascii=False) if args.json else str(exc))
+        return 1
+    data_dir = paths_mod.resolve_data_dir(getattr(args, "data", None), cfg)
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
+    report["data_dir"] = str(data_dir)
+    checks = _doctor_checks(cfg)
+    report["checks"] = [{"name": n, "ok": p, "required": r, "hint": None if p else h} for n, p, h, r in checks]
+    report["ok"] = all(p or not r for _, p, _, r in checks)
+    report["next"] = [
+        'dbox add "My first item" --next "try dbox"',
+        "dbox refresh",
+        "dbox",
+    ]
+    if detected["lark-cli"]:
+        report["next"].insert(0, "lark-cli auth login   # the human signs in once, in their browser")
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        print(i18n.tr("dbox 已设置好：", "dbox is set up:"))
+        print(f"  agent: {agent} ({pool} pool, models: {', '.join(models)})")
+        print(f"  config: {path}" + ("" if report["config_written"] else f"  ({report['note']})"))
+        print(f"  data: {data_dir}")
+        for c in report["checks"]:
+            print(f"  {'✓' if c['ok'] else ('✗' if c['required'] else '·')} {c['name']}"
+                  + (f" — {c['hint']}" if c["hint"] else ""))
+        print(i18n.tr("下一步：", "next:"))
+        for step in report["next"]:
+            print(f"  {step}")
+    return 0 if report["ok"] else 1
 
 
 def cmd_refresh(args: argparse.Namespace) -> int:
@@ -230,6 +393,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from . import db as db_mod
     from .agents import pool as pool_mod
     from .agents import prompts as prompts_mod
+    from .agents import backends as backends_mod
     from .agents import runner as runner_mod
 
     cfg = config_mod.load()
@@ -247,15 +411,19 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     prompt = prompts_mod.build_prompt(situation=raw.get("next", ""), context=raw.get("context", ""))
     pool_manager = pool_mod.PoolManager(cfg)
-    cli = cfg.get("claude", {}).get("cli", "claude")
+    # 用哪个本地 agent 跟着模型池走：claude → Claude Code，gpt → Codex（dbox/agents/backends.py）
+    pool_name = str((cfg.get("agent") or {}).get("pool") or "claude")
+    answer_file = runner_mod.log_path(data_dir, run_id).with_suffix(".answer")
 
     def argv_builder(model: str) -> list[str]:
-        return [cli, "--print", "--model", model]
+        return backends_mod.run_argv(cfg, pool_name, model, answer_file)
 
     result = runner_mod.run_with_pool(
-        argv_builder, pool_manager=pool_manager, pool_name="claude",
+        argv_builder, pool_manager=pool_manager, pool_name=pool_name,
         run_id=run_id, data_dir=data_dir, prompt=prompt,
     )
+    if backends_mod.backend_for(pool_name) == "codex":
+        result["stdout"] = backends_mod.read_answer(pool_name, result, answer_file)
 
     finished = _ts()
     # The row stores the vocabulary the TUI and Lark read (dbox/db.py); what we
@@ -528,6 +696,21 @@ def cmd_lark(args: argparse.Namespace) -> int:
             _print_card_preview(card)
         return 0
 
+    if args.lark_command == "whoami":
+        from .lark import client as lark_client
+        try:
+            open_id, err = lark_client.LarkClient(cfg).open_id_by_email(args.email)
+        except Exception as exc:  # noqa: BLE001 - one readable line, not a traceback
+            open_id, err = None, str(exc)
+        if not open_id:
+            print(i18n.tr(f"没查到：{err}（先确认 lark.app_id / app_secret_cmd 已配、应用已加 contact:user.id:readonly 权限并发布）",
+                          f"not found: {err} (check lark.app_id / app_secret_cmd, and that the app has contact:user.id:readonly and is published)"))
+            return 1
+        print(open_id)
+        if args.save:
+            set_config_value("lark", "user_id", open_id)
+            print(i18n.tr("已写入配置 lark.user_id", "saved as lark.user_id"))
+        return 0
     if args.lark_command == "push":
         from . import db as db_mod
         from .lark import push as lark_push
@@ -582,7 +765,20 @@ def cmd_lark(args: argparse.Namespace) -> int:
 
 
 def cmd_tui(args: argparse.Namespace) -> int:
-    """打开终端界面：先播启动画面（任意键跳过，DBOX_NO_SPLASH=1 不播），再进主循环。"""
+    """打开终端界面：先播启动画面（任意键跳过，DBOX_NO_SPLASH=1 不播），再进主循环。
+    第一次运行（还没有配置文件）时先自动跑一遍 `dbox init`，结果给人看一眼再进界面。"""
+    if (not paths_mod.config_file().exists() and not os.environ.get("DBOX_NO_INIT")
+            and sys.stdin.isatty() and sys.stdout.isatty()):
+        print(i18n.tr("第一次运行 dbox，先自动设置一下…", "First run of dbox — setting things up…"))
+        init_args = argparse.Namespace(agent="auto", model=None, lang=None, github_user=None, jira_url=None,
+                                       lark_user_id=None, lark_app_id=None, lark_secret_cmd=None,
+                                       force=False, json=False, data=getattr(args, "data", None))
+        cmd_init(init_args)
+        try:
+            input(i18n.tr("\n按回车进入 dbox（以后用 dbox init --force 可重新设置）",
+                          "\nPress Enter to open dbox (rerun setup any time with dbox init --force)"))
+        except EOFError:
+            pass
     import curses
     import locale
     import time
@@ -640,6 +836,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_autopilot(args)
     if args.command == "doctor":
         return cmd_doctor(args)
+    if args.command == "init":
+        return cmd_init(args)
     if args.command == "refresh":
         return cmd_refresh(args)
     if args.command == "lark":

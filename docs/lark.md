@@ -3,18 +3,23 @@
 决策箱的卡片推送、按钮确认、`/dbox` 私聊命令都走一个自建的 Lark 应用。这份文档是申请应用、配置
 凭证、启动监听进程的步骤；自治策略（什么时候直接执行、什么时候要你确认）见 [autonomy.md](autonomy.md)。
 
-## 1. 申请自建应用
+## 1. 建一个你自己的 DBox 机器人
+
+每个人用自己的机器人：卡片只推给你自己，凭证也只在你自己电脑上，不和别人共享。
 
 1. 打开 [Lark 开发者后台](https://open.larksuite.com/app)（飞书国内版是 open.feishu.cn），创建一个
-   企业自建应用。
-2. 「权限管理」里添加：
+   企业自建应用，名字就叫 **DBox**（图标随意）。
+2. 「添加应用能力」里加上 **机器人**。
+3. 「权限管理」里添加：
    - `im:message`（发送/接收消息）
    - `im:message:send_as_bot`（以应用身份发消息）
-   - `im:resource`（如果要发图片/文件附件）
-3. 「事件与回调」里：
+   - `contact:user.id:readonly`（用你的邮箱查出你在这个机器人下的 open_id）
+   - `im:resource`（可选：要发图片/文件附件时）
+4. 「事件与回调」里：
    - 订阅方式选长连接（WebSocket），不需要公网回调地址。
    - 订阅事件 `im.message.receive_v1`（接收消息，驱动 `/dbox` 命令和确认回复）。
-4. 发布应用，拿到 **App ID** 和 **App Secret**。
+5. 「版本管理与发布」里创建版本并发布（自建应用通常当天就能用），然后在「凭证与基础信息」里拿到
+   **App ID** 和 **App Secret**。
 
 ## 2. 配置凭证
 
@@ -26,6 +31,12 @@ App Secret 不进配置文件明文——`lark.app_secret_cmd` 是一条 shell �
 app_id = "cli_YOUR_APP_ID"
 app_secret_cmd = "secret LARK_APP_SECRET"   # 示例：从 macOS Keychain 取
 api_base = "https://open.larksuite.com/open-apis"
+```
+
+然后查出你自己在 DBox 机器人下的 open_id（open_id 按应用区分，不能从别处抄）并写进配置：
+
+```sh
+dbox lark whoami --email you@example.com --save    # 写入 lark.user_id
 ```
 
 `secret LARK_APP_SECRET` 只是个例子，换成你本机实际能取到密钥的命令（1Password CLI、

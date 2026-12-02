@@ -73,6 +73,18 @@ class LarkClient:
         payload = json.dumps(body).encode() if body is not None else None
         return self._transport(method, self._api_base() + path, headers, payload)
 
+    def open_id_by_email(self, email: str) -> tuple[str | None, str | None]:
+        """`(open_id, error)` of the person with this email, as seen by *this* app —
+        open_ids differ per app, so a DBox bot has to look its owner up itself.
+        Needs the `contact:user.id:readonly` scope."""
+        data = self._call("POST", "/contact/v3/users/batch_get_id?user_id_type=open_id",
+                          {"emails": [email]})
+        if data.get("code") not in (0, None):
+            return None, f"{data.get('code')}: {data.get('msg')}"
+        users = ((data.get("data") or {}).get("user_list") or [])
+        uid = users[0].get("user_id") if users else None
+        return (uid, None) if uid else (None, "no user with that email (or the app can't see them)")
+
     def token(self) -> str:
         if self._token and self._now() < self._token_exp - 300:
             return self._token

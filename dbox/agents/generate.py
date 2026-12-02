@@ -36,6 +36,7 @@ from typing import Any
 
 from ..models import Status, WatchType
 from . import options as options_mod
+from . import backends as backends_mod
 from . import prompts as prompts_mod
 from . import runner as runner_mod
 from .pool import PoolManager
@@ -358,20 +359,6 @@ def latest_options(conn: sqlite3.Connection, item_id: str, *, kind: str = KIND) 
 # ---- generation ----
 
 
-def _argv(cli: str, model: str) -> list[str]:
-    """The agent command line. `--tools ''` plus `--safe-mode`/
-    `--strict-mcp-config` keep this a pure "answer in JSON" call: option
-    generation reads the context it was given and nothing else."""
-    return [
-        cli, "--print", "--model", model,
-        "--output-format", "json",
-        "--json-schema", json.dumps(prompts_mod.RESULT_SCHEMA, ensure_ascii=False),
-        "--system-prompt", prompts_mod.SYSTEM,
-        "--tools", "",
-        "--safe-mode", "--strict-mcp-config",
-    ]
-
-
 def _failed(item_id: str, error: str, *, status: str = "error") -> dict[str, Any]:
     return {"item_id": item_id, "status": status, "options": [], "summary": "", "situation": "",
             "gid": None, "model": None, "error": error}
@@ -412,18 +399,19 @@ def generate(
     agent_cfg = config.get("agent", {}) or {}
     pool_name = str(agent_cfg.get("pool") or DEFAULT_POOL)
     limit = float(timeout if timeout is not None else agent_cfg.get("timeout", DEFAULT_TIMEOUT))
-    cli = str((config.get("claude", {}) or {}).get("cli", "claude"))
     can_reply, reply_label = reply_target(raw_item)
     prompt = prompts_mod.build_prompt(context=prompts_mod.render_item(
         raw_item, today=_today(), can_reply=can_reply, reply_label=reply_label))
 
+    answer_file = runner_mod.log_path(data_dir, f"think-{item_id}-{bhash}").with_suffix(".answer")
+    answer_file.unlink(missing_ok=True)
     result = runner_mod.run_with_pool(
-        lambda model: _argv(cli, model),
+        lambda model: backends_mod.think_argv(config, pool_name, model, answer_file),
         pool_manager=pool_manager or PoolManager(config),
         pool_name=pool_name,
         run_id=f"think-{item_id}-{bhash}",
         data_dir=data_dir,
-        prompt=prompt,
+        prompt=backends_mod.think_prompt(pool_name, prompt),
         timeout=limit,
     )
 
@@ -435,7 +423,7 @@ def generate(
         tail = " ".join(str(result.get("stdout") or "").strip().splitlines()[-1:])
         return _failed(item_id, f"agent 退出码 {result.get('returncode')}：{tail[:160]}".strip())
 
-    parsed, error = parse_output(result.get("stdout"))
+    parsed, error = parse_output(backends_mod.read_answer(pool_name, result, answer_file))
     if error is not None:
         return _failed(item_id, error)
     if is_degenerate(parsed):

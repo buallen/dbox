@@ -428,7 +428,7 @@ def test_doctor_exit_code_never_above_one(tmp_path: Path) -> None:
 def test_doctor_prints_a_line_per_check_with_a_mark(capsys, tmp_path: Path) -> None:
     rc = _run_cli(["--data", str(tmp_path), "doctor"])
     out = capsys.readouterr().out
-    for name in ("python", "curses_wide_char", "lark-cli", "claude", "gh", "font"):
+    for name in ("python", "curses_wide_char", "agent (claude)", "models", "lark-cli", "gh", "font"):
         assert f"{name}:" in out
     assert rc in (0, 1)
 
@@ -438,10 +438,10 @@ def test_doctor_reports_fix_hint_for_missing_command(tmp_path: Path, monkeypatch
     config_path.write_text('[github]\ncli = "no-such-command-anywhere"\n', encoding="utf-8")
     monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
 
-    rc = _run_cli(["--data", str(tmp_path), "doctor"])
+    _run_cli(["--data", str(tmp_path), "doctor"])
     out = capsys.readouterr().out
-    assert rc == 1
-    assert "gh:" in out
+    gh_line = next(line for line in out.splitlines() if line.startswith("gh:"))
+    assert "可选" in gh_line or "optional" in gh_line      # gh is optional: reported, never fails doctor
     assert "no-such-command-anywhere" in out
 
 
@@ -476,9 +476,13 @@ SMOKE: dict[str, tuple[list[str], tuple[int, ...]] | None] = {
     "think": (["think", "D99"], (1,)),
     "autopilot": (["autopilot", "--once", "--no-refresh", "--no-think", "--dry-run"], (0,)),
     "doctor": (["doctor"], (0, 1)),
+    # Isolated HOME/XDG (see _smoke_env): writes a throwaway config, or exits 2 with no agent on PATH.
+    "init": (["init", "--json"], (0, 1, 2)),
     "lark preview": (["lark", "preview", "D01", "--json"], (0,)),
     "lark push": (["lark", "push", "--dry-run", "--limit", "2"], (0,)),
     "lark status": (["lark", "status"], (0,)),
+    # No DBox app configured: must say what's missing in one line, not crash.
+    "lark whoami": (["lark", "whoami", "--email", "someone@example.com"], (1,)),
     # No lark-oapi / no app secret: has to be one readable line, not a traceback.
     "lark serve": (["lark", "serve"], (2,)),
 }
@@ -520,7 +524,7 @@ def _smoke_env(home: Path) -> dict[str, str]:
     `lark.user_id` is set because `lark push --dry-run` needs to know who the
     cards would go to; no app_id/secret, so nothing can reach the network."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("DBOX_")}
-    env.update({"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+    env.update({"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "DBOX_NO_INIT": "1",
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "PYTHONIOENCODING": "utf-8"})
     config_dir = home / ".config" / "dbox"

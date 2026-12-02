@@ -37,7 +37,15 @@ DEFAULTS: dict[str, Any] = {
     # `cli` is the executable `dbox run` invokes (see dbox/cli.py:cmd_run) —
     # config-driven like lark.cli/github.cli so a fake command can stand in
     # during tests instead of the real `claude` binary.
-    "claude": {"home": "~/.claude", "cli": "claude"},
+    # `permission_mode` is what `dbox run` passes as `--permission-mode`:
+    # "bypassPermissions" (default — no permission prompts), or e.g.
+    # "acceptEdits" / "default". Option generation runs with no tools at all.
+    "claude": {"home": "~/.claude", "cli": "claude", "permission_mode": "bypassPermissions"},
+    # Codex CLI (OpenAI GPT models), used when the pool is "gpt"
+    # (dbox/agents/backends.py). `sandbox`: "yolo" (default — no sandbox, no
+    # approval prompts, `codex exec --yolo`) or read-only / workspace-write /
+    # danger-full-access.
+    "codex": {"cli": "codex", "sandbox": "yolo"},
     # External execution engine (dbox/engine.py). When `cmd` is set, the TUI
     # hands every write it would otherwise do itself — executing an option,
     # close/done/waiting/snooze/restore, generating options, turning typed text

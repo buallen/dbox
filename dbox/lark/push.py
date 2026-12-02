@@ -36,6 +36,7 @@ from typing import Any, Sequence
 from ..agents import autopilot as autopilot_mod
 from ..store import Store
 from . import cards, commands
+from ..i18n import tr
 
 DEFAULT_LIMIT = 10
 
@@ -54,7 +55,7 @@ def _parse_hm(raw: Any, key: str) -> dtime | None:
         hour, _, minute = text.partition(":")
         return dtime(int(hour), int(minute or 0))
     except ValueError as exc:
-        raise ValueError(f"lark.{key} 格式应为 HH:MM，现在是「{text}」") from exc
+        raise ValueError(tr(f"lark.{key} 格式应为 HH:MM，现在是「{text}」", f"lark.{key} must be HH:MM, got “{text}”")) from exc
 
 
 def quiet_window(config: dict[str, Any] | None) -> tuple[dtime, dtime] | None:
@@ -80,7 +81,7 @@ def in_quiet_hours(config: dict[str, Any] | None, now: datetime | None = None) -
     start, end = window
     current = (now or datetime.now()).time()
     quiet = start <= current < end if start < end else (current >= start or current < end)
-    return quiet, f"免打扰时段 {start.strftime('%H:%M')}–{end.strftime('%H:%M')}"
+    return quiet, tr(f"免打扰时段 {start.strftime('%H:%M')}–{end.strftime('%H:%M')}", f"quiet hours {start.strftime('%H:%M')}–{end.strftime('%H:%M')}")
 
 
 def already_pushed(conn: sqlite3.Connection, item_id: str, gid: int) -> bool:
@@ -144,11 +145,11 @@ def push(
 
     receiver = str(((config or {}).get("lark") or {}).get("user_id") or "")
     if not receiver:
-        raise ValueError("lark.user_id 没配，不知道该把卡片推给谁（见 docs/lark.md）")
+        raise ValueError(tr("lark.user_id 没配，不知道该把卡片推给谁（见 docs/lark.md）", "lark.user_id is not set, so there is nobody to push cards to (see docs/lark.md)"))
     for row in rows:
         message_id, error = client.send_card(receiver, row["card"])
         if error or not message_id:
-            result["errors"].append((row["item_id"], error or "没有返回 message_id"))
+            result["errors"].append((row["item_id"], error or tr("没有返回 message_id", "no message_id returned")))
             continue
         commands.remember_card(conn, row["item_id"], message_id, row["gid"])
         result["sent"].append(row["item_id"])

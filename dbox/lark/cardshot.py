@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .. import fontset as fontset_mod
+from ..i18n import tr
 
-PILLOW_HINT = "渲染 PNG 需要 Pillow（pip install Pillow 或 pipx inject dbox Pillow）"
+PILLOW_HINT = tr("渲染 PNG 需要 Pillow（pip install Pillow 或 pipx inject dbox Pillow）", "rendering a PNG needs Pillow (pip install Pillow, or pipx inject dbox Pillow)")
 
 # A Lark header `template` name -> the band colour drawn for it. Lark's own
 # palette isn't published as hex values; these are readable stand-ins that keep
