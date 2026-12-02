@@ -246,7 +246,8 @@ def test_a_face_refusing_attributes_is_still_probed_correctly(stub_bitmaps):
 # ---- rendering ----
 
 
-def test_main_screenshot_has_every_semantic_color(demo_dir):
+def test_main_screenshot_has_every_semantic_color(demo_dir, monkeypatch):
+    monkeypatch.setenv("DBOX_THEME", "color")   # this checks the ANSI accent palette
     img, overflow, _ = shot.render_frame(120, 42, "main", demo_dir)
     assert img is not None
     assert overflow == []
@@ -255,7 +256,8 @@ def test_main_screenshot_has_every_semantic_color(demo_dir):
         assert _semantic_rgbs(name) & colors, f"{name} 语义色没有出现在 120x42 main 截图里"
 
 
-def test_colors_survive_a_second_render_in_the_same_process(demo_dir):
+def test_colors_survive_a_second_render_in_the_same_process(demo_dir, monkeypatch):
+    monkeypatch.setenv("DBOX_THEME", "color")   # this checks the ANSI accent palette
     """Without `Theme.reset()` the second render keeps the first render's now
     dangling pair numbers and comes out colorless."""
     shot.render_frame(120, 42, "main", demo_dir)
@@ -337,3 +339,13 @@ def test_demo_run_in_flight_is_the_one_with_a_finished_run_behind_it(tmp_path):
         assert 0.3 < ratio < 0.98 and elapsed
     finally:
         conn.close()
+
+
+def test_default_theme_is_black_white_grey_only(demo_dir, monkeypatch):
+    """12-02「还是黑白灰吧」：默认主题不出现任何彩色，只有终端底色、字色和灰。"""
+    monkeypatch.delenv("DBOX_THEME", raising=False)
+    img, overflow, _ = shot.render_frame(120, 42, "main", demo_dir)
+    assert overflow == []
+    colors = _image_colors(img)
+    saturated = {c for c in colors if max(c) - min(c) > 16}
+    assert not saturated, f"默认主题里出现了彩色：{sorted(saturated)[:5]}"

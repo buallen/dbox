@@ -138,6 +138,7 @@ GitHub PR watcher（`dbox/watchers/github_pr.py`）用的 CLI 配置。
 |---|---|---|
 | `ui.identity` | `""` | 仪表头右下角身份文字；留空表示自动取 `用户 · 主机`，填 `"-"` 表示留空不显示 |
 | `ui.refresh_interval` | `300` | 刷新间隔（秒），仅用于仪表头倒计时显示 |
+| `ui.theme` | `"mono"` | `"mono"`：只用黑白灰（终端底色与字色、一档灰、反白选中），默认；`"color"`：彩色强调。环境变量 `DBOX_THEME` 优先 |
 
 ## `[shot]`
 

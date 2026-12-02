@@ -66,10 +66,10 @@ def test_width_84_height_28_is_single_column_with_folded_header():
     assert lo.left.w == 84
 
 
-def test_width_120_height_42_has_full_header_and_split_panels():
+def test_width_120_height_42_has_logo_header_and_split_panels():
     lo = layout.compute(120, 42)
     assert lo.too_small is False
-    assert lo.header.h == 6
+    assert lo.header.h == 6          # 页头：logo + 信息块（矮于 30 行收成 1 行）
     assert lo.dual_column is True
     assert lo.left.w == 50
     assert lo.right.w == 70
@@ -228,51 +228,39 @@ def _stats(**over) -> app_mod.HeaderStats:
     return app_mod.HeaderStats(**base)
 
 
-def test_header_lines_fill_all_six_dashboard_rows():
-    lines = app_mod.header_lines(_stats(), now=0.0)
-    assert len(lines) == 6
-    assert all(left and right for left, right in lines[:5])
+def test_header_is_one_status_line_with_what_waits_on_you():
+    (left, right), = app_mod.header_lines(_stats(), now=0.0)
+    assert "agent 空闲" in left
+    assert "待确认 3" in left and "新报告 18" in left and "执行失败 2" in left
+    assert right == "刷新 21:42  ·  12-01 21:43"
 
 
-def test_header_counts_row_and_pills_match_the_stats():
-    (counts_left, counts_right), _, _, _, _, (version, identity) = app_mod.header_lines(_stats(), now=0.0)
-    assert "轮到我 24" in counts_left and "等对方 27" in counts_left and "暂缓 11" in counts_left
-    assert counts_right.endswith("3 待确认")
-    assert identity == "demo · dbox"
-    assert version.startswith("v")
+def test_header_hides_zero_counts():
+    (left, _), = app_mod.header_lines(_stats(pending=0, new_report=0, failed=0), now=0.0)
+    assert left == "agent 空闲"
 
 
-def test_header_activity_row_shows_the_spark_bar_and_today_totals():
-    activity = app_mod.header_lines(_stats(), now=0.0)[1][0]
-    assert "▁▂▃▅▇▅▃▂▁▁" in activity
-    assert "38 动作" in activity and "12 决策" in activity
-
-
-def test_header_agent_row_shows_the_running_run_progress_and_stopwatch():
+def test_header_shows_the_running_run_progress_and_stopwatch():
     run = app_mod.Run(452, "D226", "running", False, None, None, started_at="2026-12-01 21:41")
-    line = app_mod.header_lines(_stats(run=run, run_ratio=0.6, run_elapsed="2m14s"), now=0.0)[2][0]
-    assert "run 452" in line and "60%" in line and "2m14s" in line
-    assert theme.GLYPHS["bar_full"] in line and theme.GLYPHS["bar_empty"] in line
+    (left, _), = app_mod.header_lines(_stats(run=run, run_ratio=0.6, run_elapsed="2m14s"), now=0.0)
+    assert "run 452" in left and "60%" in left and "2m14s" in left
 
 
-def test_header_pool_and_channel_rows_report_availability_and_countdown():
-    pools = app_mod.header_lines(_stats(), now=0.0)[3][0]
-    channel = app_mod.header_lines(_stats(), now=0.0)[4][0]
-    assert "Claude" in pools and "3/3" in pools and "GPT" in pools and "2/3" in pools
-    assert "77 跟踪点" in channel and "刷新 21:42" in channel and "35s" in channel
+def test_developer_facts_moved_to_help():
+    """clig.dev：面向开发者的信息默认不显示——模型池/通道/版本/身份在 ? 帮助的「关于」里。"""
+    about = "\n".join(app_mod.about_lines(_stats()))
+    assert "Claude" in about and "3/3" in about and "GPT" in about and "2/3" in about
+    assert "77 跟踪点" in about and "demo · dbox" in about and "38 动作" in about
+    assert "关于" in app_mod.help_text(_stats())
+    assert "Claude 未配置" in "\n".join(app_mod.about_lines(_stats(pools=(("Claude", 0, 0),))))
 
 
-def test_header_pool_row_says_unconfigured_for_an_empty_pool():
-    line = app_mod.header_lines(_stats(pools=(("Claude", 0, 0),)), now=0.0)[3][0]
-    assert "Claude 未配置" in line
-
-
-def test_header_folds_to_one_line_below_30_rows():
+def test_header_line_fits_its_width():
     win = FakeWin(1, 100)
     app_mod.draw_header(win, _stats(), now=0.0)
     line = win.text(0)
-    assert line.startswith("◆ DBOX")
-    assert "轮到我 24" in line and "12-01 21:43" in line
+    assert line.startswith("dbox")
+    assert "待确认 3" in line and "12-01 21:43" in line
     assert layout.display_width(line) <= 100
 
 
@@ -426,3 +414,12 @@ def test_ticker_row_draws_nothing_when_there_is_no_activity():
     win = FakeWin(1, 40)
     app_mod.draw_ticker(win, "", now=0.0)
     assert win.text(0).strip() == ""
+
+
+def test_tall_header_has_logo_and_info_block():
+    win = FakeWin(6, 140)
+    app_mod.draw_header(win, _stats(), now=0.0)
+    assert "██████╗" in win.text(0) and "决策箱" in win.text(0) and "12-01 21:43" in win.text(0)
+    block = "\n".join(win.text(i) for i in range(6))
+    assert "待确认 3" in block and "新报告 18" in block and "刷新 21:42" in block
+    assert all(layout.display_width(win.text(i)) <= 140 for i in range(6))

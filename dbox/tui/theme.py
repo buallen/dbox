@@ -82,7 +82,20 @@ _PAIR_COLOR = {
     # The logo gradient's bottom rows and the sender name in 最新消息
     # (design-v5.md: 时间 + 人名品红 + 正文 dim).
     "magenta": "COLOR_MAGENTA",
+    # Logo rows, top to bottom (splash.logo_tone). Separate names so the
+    # mono scheme can print the logo in plain text color without touching accents.
+    "logo1": "COLOR_CYAN",
+    "logo2": "COLOR_BLUE",
+    "logo3": "COLOR_MAGENTA",
 }
+
+#: `ui.theme`. "mono" = black / white / grey only: the terminal's own
+#: background and text color, grey for secondary text, bold for emphasis,
+#: reverse video for the selection (12-02: 「颜色保守一点」→「还是黑白灰吧」).
+#: Works the same on light and dark terminals. "color" = bright ANSI accents.
+SCHEMES = ("mono", "color")
+DEFAULT_SCHEME = "mono"
+_MONO_GREY = 244        # xterm-256 mid grey: readable on both white and black backgrounds
 
 
 def ascii_mode() -> bool:
@@ -117,6 +130,7 @@ class Theme:
     def __init__(self) -> None:
         self._pairs: dict[str, int] = {}
         self._ready = False
+        self.scheme = "color"
 
     def reset(self) -> None:
         """Forget the registered pairs so the next `setup()` re-registers them.
@@ -129,20 +143,41 @@ class Theme:
         its color."""
         self._pairs.clear()
         self._ready = False
+        self.scheme = "color"
 
-    def setup(self) -> None:
+    def setup(self, scheme: str | None = None) -> None:
         if self._ready:
             return
         self._ready = True
         if no_color() or not curses.has_colors():
             return
         curses.use_default_colors()
+        wanted = os.environ.get("DBOX_THEME") or scheme or DEFAULT_SCHEME
+        if wanted != "color":
+            # mono: no color pairs at all except one grey for secondary text
+            self.scheme = "mono"
+            if getattr(curses, "COLORS", 8) >= 256:
+                curses.init_pair(1, _MONO_GREY, -1)
+                self._pairs["muted"] = 1
+            return
+        self.scheme = "color"
         for n, name in enumerate(_PAIR_COLOR, start=1):
             curses.init_pair(n, getattr(curses, _PAIR_COLOR[name]), -1)
             self._pairs[name] = n
 
+    @property
+    def mono(self) -> bool:
+        return self.scheme == "mono"
+
+    def base(self) -> int:
+        """Window background attribute (`win.bkgd`): always the terminal's own."""
+        return 0
+
     def attr(self, name: str = "", *, bold: bool = False, dim: bool = False, reverse: bool = False) -> int:
         a = 0
+        if self.mono and (dim or name == "muted") and "muted" in self._pairs:
+            # A_DIM looks different on every terminal; mono draws it as one grey
+            name, dim = "muted", False
         if name in self._pairs:
             a |= curses.color_pair(self._pairs[name])
         elif name == "muted":

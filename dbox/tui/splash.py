@@ -28,7 +28,7 @@ _FULL_MIN_W = 36
 
 # design-v5.md 仪表头: 青→蓝→紫 down the six logo rows. The palette is the ANSI
 # 16 slots, so the "gradient" is three bands rather than a continuous ramp.
-_LOGO_TONES = ("accent", "accent", "info", "info", "magenta", "magenta")
+_LOGO_TONES = ("logo1", "logo1", "logo2", "logo2", "logo3", "logo3")
 
 
 def logo_tone(row: int) -> str:

@@ -20,43 +20,47 @@ def addstr(win, y: int, x: int, s: str, attr: int = 0) -> None:
         pass
 
 
+# Writable area of the last panel drawn into each window (keyed by id(win):
+# curses windows don't take attributes). `inner_rect` reads it back.
+_INNER: dict[int, tuple[int, int, int, int]] = {}
+
+
 def draw_panel(win, title: str = "", title_right: str = "", attr: int = 0,
-               title_attr: int | None = None) -> None:
-    """Rounded-corner border filling `win`'s own dimensions, with `title`
-    embedded in the top-left of the border and `title_right` in the top-right
-    (e.g. the `↑↓ jk` hint or a breadcrumb page counter).
+               title_attr: int | None = None, *, divider: bool = False) -> None:
+    """A panel without a box (v6, after clig.dev「颜色/装饰有目的地用」and
+    Lip Gloss/eza's open layouts): a bold title row, `title_right` right-aligned
+    in grey, one blank row of air, then the body. `divider=True` draws a single
+    vertical rule down the left edge — the only line between the two columns.
 
-    `title_attr` colors the title alone; the border keeps `attr`, so a panel
-    can carry an accent heading without drawing a fully colored frame."""
+    `attr` is the rule's attribute; `title_attr` the title's (bold is added)."""
     h, w = win.getmaxyx()
-    if h < 2 or w < 2:
+    if h < 1 or w < 2:
+        _INNER[id(win)] = (0, 0, 0, 0)
         return
-    g = theme.glyphs()
-    horiz = g["horiz"]
-    top = g["corner_tl"] + horiz * (w - 2) + g["corner_tr"]
-    bottom = g["corner_bl"] + horiz * (w - 2) + g["corner_br"]
-    addstr(win, 0, 0, top, attr)
-    addstr(win, h - 1, 0, bottom, attr)
-    for y in range(1, h - 1):
-        addstr(win, y, 0, g["vert"], attr)
-        addstr(win, y, w - 1, g["vert"], attr)
-
-    inner = w - 2
-    if title and inner > 4:
-        label = f" {title} "
-        label = layout.truncate(label, inner - 2)
-        addstr(win, 0, 2, label, (attr if title_attr is None else title_attr) | curses.A_BOLD)
-    if title_right and inner > 4:
-        label_r = f" {title_right} "
-        avail = inner - (layout.display_width(title) + 4 if title else 2)
-        label_r = layout.truncate(label_r, max(avail, 0))
-        x = w - 1 - layout.display_width(label_r)
-        if x > 2:
-            addstr(win, 0, x, label_r, attr)
+    x0 = 0
+    if divider:
+        rule = theme.glyphs()["vert"]
+        for y in range(h):
+            addstr(win, y, 0, rule, attr)
+        x0 = 2
+    x0 = max(x0, 1)
+    inner_w = max(w - x0 - 1, 0)
+    title_w = 0
+    if title and inner_w > 4:
+        label = layout.truncate(title, inner_w)
+        title_w = layout.display_width(label)
+        addstr(win, 0, x0, label, (attr if title_attr is None else title_attr) | curses.A_BOLD)
+    if title_right and inner_w > title_w + 4:
+        label_r = layout.truncate(title_right, inner_w - title_w - 2)
+        addstr(win, 0, x0 + inner_w - layout.display_width(label_r), label_r, theme.THEME.attr(dim=True))
+    top = 2 if h > 4 else 1
+    _INNER[id(win)] = (top, x0, max(h - top, 0), inner_w)
 
 
 def inner_rect(win) -> tuple[int, int, int, int]:
-    """(y, x, h, w) of the writable area inside a `draw_panel` border."""
+    """(y, x, h, w) of the writable area of the panel last drawn into `win`."""
+    if id(win) in _INNER:
+        return _INNER[id(win)]
     h, w = win.getmaxyx()
     return 1, 1, max(h - 2, 0), max(w - 2, 0)
 

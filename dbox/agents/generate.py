@@ -321,6 +321,33 @@ def latest(conn: sqlite3.Connection, item_id: str, *, kind: str = KIND) -> dict[
             "situation": row["situation"] or "", "options": options}
 
 
+#: Rows holding what the user typed (`i`) turned into actions, waiting for
+#: their confirmation; shared with the legacy agent.db (`consumed=1` once
+#: executed or discarded), so a pending decision shows up in every front end.
+INTERPRET_KIND = "interpret"
+
+
+def pending_interprets(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """`{item_id: {"gid", "text", "options"}}` — the newest unconfirmed typed
+    decision per item."""
+    out: dict[str, dict[str, Any]] = {}
+    for row in conn.execute(
+        "SELECT id, item_id, instruction, options_json FROM generations "
+        "WHERE kind=? AND IFNULL(consumed,0)=0 ORDER BY id", (INTERPRET_KIND,),
+    ):
+        options = _stored_options(row["options_json"])
+        if options:
+            out[str(row["item_id"])] = {"gid": int(row["id"]), "text": row["instruction"] or "",
+                                        "options": options}
+    return out
+
+
+def consume(conn: sqlite3.Connection, gid: int) -> None:
+    """Marks a typed decision as dealt with (executed or discarded)."""
+    conn.execute("UPDATE generations SET consumed=1 WHERE id=?", (int(gid),))
+    conn.commit()
+
+
 def latest_options(conn: sqlite3.Connection, item_id: str, *, kind: str = KIND) -> list[dict[str, Any]]:
     """Just the options of `latest()`; `[]` when there is no generation yet."""
     found = latest(conn, item_id, kind=kind)

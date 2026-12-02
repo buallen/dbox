@@ -61,22 +61,25 @@ dbox tui                  # 进终端界面（不带子命令的 dbox 只打印�
 
 | 键 | 作用 |
 |---|---|
-| `j` / `k`、`↑` / `↓` | 上下移动（决策面板里是上下换选项） |
-| `↵` | 列表里打开决策面板（窄屏进全屏详情）；决策面板里执行选中项（空格同效） |
-| `1`–`9` | 选动作。在列表里按数字直接进决策面板并选中第 n 项 |
-| `0` | 关闭此项（不发任何消息，可在「已结束」里恢复） |
-| `g` | 让 agent 重新生成选项 |
-| `i` | 自己写决定（列表和决策面板都能按），agent 落成动作后回车执行、Esc 放弃；目前需要配置 [`[engine]`](docs/config.md) |
-| `R` | 看执行报告 |
-| `d` / `w` / `s` | 完成 / 标记等对方 / 暂缓（会问暂缓到什么时候，如 `3d`、`明天 10:00`） |
-| `t` | 恢复为待处理（在「已结束」「暂缓」里找回） |
-| `r` | 立刻刷新一次（后台跑，有变化屏幕自己更新） |
-| `Tab` | 切换分类（轮到我 / 执行中 / 等对方 / 暂缓 / 已结束 / 全部） |
-| `/` | 搜索（编号 / 标题 / 人 / 背景 / 下一步 / 类型，和 `dbox list --search` 同字段） |
-| `N` | 跳到下一条有新动静的 |
-| `?` | 完整键位表 |
-| `Esc` | 逐层返回 |
+| `j` / `k`、`↑` / `↓` | 上下移动；`PgUp` / `PgDn` 翻页，`Home` / `End` 到首尾 |
+| `↵`（或空格） | 打开决策面板；面板里执行选中的动作。agent 报告也在面板里看 |
+| `1`–`9` | 直接选第 n 个动作 |
+| `i` | 自己写一句决定，agent 落成动作后回到列表等你确认（「★ 待确认」）；`c` 丢掉 |
+| `r` | 回复：先在决策面板里给你看，回车才发出 |
+| `d` / `w` / `s` / `t` | 完成 / 等对方 / 暂缓 / 回到轮到我（d、w 可顺手补一句备注；s 可写 1–4 或时间） |
+| `0` | 关闭此项（不发任何消息，在「已结束」里按 `t` 恢复） |
+| `x` | 归档 / 取消归档 |
+| `m` / `p` / `e` | 改下一步 / 优先级 / 截止日 |
+| `a` / `o` | 新建事项 / 打开链接 |
+| `g` | 让 agent 重新出选项 |
+| `v` | 展开背景、链接、处理记录；`l` 把焦点移到右边滚动，`h` 回列表 |
+| `u` | 立刻刷新 |
+| `Tab` / `[` `]` | 切换分类 |
+| `/` | 搜索 |
+| `?` | 帮助（含例子和版本、模型池等关于信息） |
 | `q` | 退出 |
+
+字母键大小写通用。
 
 列表行里右侧的标签只显示最强的那一个：`★ 待确认` > `✗ 执行失败` > `● 新报告` > `↩ 等你回` > `⠹ 执行中`。
 
@@ -249,7 +252,7 @@ Other commands: `dbox list [--json]`, `dbox run <id>`, `dbox autopilot --once`,
 `j`/`k` or arrows to move · `↵` open the decision panel from the list, run the selected option inside it
 (space does the same) · `1`–`9` pick an action (from the list this jumps straight into the decision panel) ·
 `0` close the item (sends nothing, restorable from the "closed" tab) · `g` regenerate options ·
-`i` type your own decision · `R` report · `d`/`w`/`s` done / waiting-on-them / snooze · `t` restore · `r` refresh now · `Tab` switch tab ·
+`i` type your own decision · `r` reply · `d`/`w`/`s`/`t` done / waiting / snooze / back to me · `u` refresh · letters are case-insensitive · `Tab` switch tab ·
 `/` search · `N` next item with new activity · `?` full keymap · `Esc` back · `q` quit.
 
 Env vars: `DBOX_LANG=en`, `DBOX_NO_ANIM=1` (no animation, and no idle redraws), `DBOX_ASCII=1` or

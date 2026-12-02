@@ -590,6 +590,7 @@ def cmd_tui(args: argparse.Namespace) -> int:
     from dbox import db as db_mod_tui
     from dbox.tui import app as tui_app
     from dbox.tui import splash
+    from dbox.tui import theme as tui_theme
 
     locale.setlocale(locale.LC_ALL, "")
     os.environ.setdefault("ESCDELAY", "25")
@@ -600,6 +601,8 @@ def cmd_tui(args: argparse.Namespace) -> int:
 
     def _inner(stdscr):
         curses.curs_set(0)
+        tui_theme.THEME.setup(((cfg.get("ui") or {}).get("theme")) or None)
+        stdscr.bkgd(" ", tui_theme.THEME.base())
         if not splash.skip():
             stdscr.timeout(60)
             start = time.monotonic()

@@ -360,11 +360,11 @@ def test_decision_panel_opens_and_esc_returns(tui) -> None:
 
     mark = session.mark()
     session.send("\r")
-    session.wait_for("↵ 执行", since=mark)     # decision-only binding
+    session.wait_for("丢掉输入", since=mark)   # decision-only binding (curses only resends changed cells)
 
     mark = session.mark()
     session.send("\x1b", settle=0.5)
-    session.wait_for("R 报告", since=mark)     # list-only binding
+    session.wait_for("d 完成", since=mark)     # list-only binding
     assert session.quit() == 0
     assert "Traceback" not in session.text()
 

@@ -19,26 +19,50 @@ class KeyBinding:
     contexts: tuple[str, ...]
 
 
+# Bindings follow the legacy `~/bin/dbox` TUI (12-02: 「以前版本里我用熟的命令，
+# 请不要随意修改」) with one rule on top: letters are case-insensitive — `D` and
+# `d` are the same key (`normalize()`). Where the legacy TUI gave a letter's two
+# cases different jobs, Kan chose: r/R = 回复 (the report is read in the
+# decision panel, opened with Enter); n/N (记一笔 / 下条新动静) are gone; J/K
+# paging became PgDn/PgUp. New keys only take letters the legacy TUI left free:
+# `0` (close, the Lark card's 0) and `c` (drop a typed decision).
 KEYS: tuple[KeyBinding, ...] = (
     KeyBinding("↵", "决策", "open_decision", ("list",)),
-    KeyBinding("R", "报告", "open_report", ("list",)),
-    KeyBinding("1-9", "选动作", "choose_option", ("list", "decision")),
     KeyBinding("↵", "执行", "confirm_option", ("decision",)),
-    KeyBinding("0", "关闭此项", "close_item", ("list", "decision")),
-    KeyBinding("g", "生成选项", "generate_options", ("list", "decision")),
-    KeyBinding("i", "写决定", "freeform", ("list", "decision")),
+    KeyBinding("1-9", "选项", "choose_option", ("list", "decision")),
+    KeyBinding("i", "输入", "freeform", ("list", "decision")),
+    KeyBinding("r", "回复", "reply", ("list", "decision")),
     KeyBinding("d", "完成", "mark_done", ("list",)),
     KeyBinding("w", "等对方", "mark_waiting", ("list",)),
     KeyBinding("s", "暂缓", "snooze", ("list",)),
-    KeyBinding("t", "恢复", "restore", ("list",)),
-    KeyBinding("r", "刷新", "refresh", ("list",)),
+    KeyBinding("t", "轮到我", "restore", ("list",)),
+    KeyBinding("0", "关闭此项", "close_item", ("list", "decision")),
+    KeyBinding("c", "丢掉输入", "discard_decision", ("decision",)),
+    KeyBinding("m", "下一步", "set_next", ("list",)),
+    KeyBinding("p", "优先级", "set_priority", ("list",)),
+    KeyBinding("e", "截止", "set_due", ("list",)),
+    KeyBinding("x", "归档", "toggle_archive", ("list",)),
+    KeyBinding("o", "打开", "open_links", ("list",)),
+    KeyBinding("a", "新建", "add_item", ("list",)),
+    KeyBinding("g", "生成选项", "generate_options", ("list", "decision")),
+    KeyBinding("v", "展开", "toggle_expand", ("list",)),
+    KeyBinding("u", "刷新", "refresh", ("list",)),
     KeyBinding("Tab", "分类", "next_tab", ("list",)),
     KeyBinding("/", "搜索", "search", ("list",)),
-    KeyBinding("N", "下条", "next_unread", ("list",)),
     KeyBinding("?", "帮助", "help", ("list", "decision", "report")),
     KeyBinding("Esc", "返回", "back", ("decision", "report")),
     KeyBinding("q", "退出", "quit", ("list", "decision", "report")),
 )
+
+# What the bottom bar shows — the legacy footer's handful plus the daily
+# verbs; everything else is in `?` help. Same order as above.
+KEYBAR: dict[str, tuple[str, ...]] = {
+    "list": ("open_decision", "choose_option", "freeform", "reply", "mark_done", "mark_waiting",
+             "snooze", "close_item", "refresh", "next_tab", "search", "help", "quit"),
+    "decision": ("confirm_option", "choose_option", "freeform", "reply", "close_item",
+                 "discard_decision", "generate_options", "help", "back"),
+    "report": ("help", "back", "quit"),
+}
 
 # Raw key -> handler name, for contexts where that key applies. Used by the main
 # loop; separate from KEYS' display `keys` strings ("1-9", "↵") which aren't
@@ -47,26 +71,42 @@ _DISPATCH: dict[str, dict[str, str]] = {
     "list": {
         "KEY_ENTER": "open_decision",
         "\n": "open_decision",
-        "R": "open_report",
-        "g": "generate_options",
+        " ": "open_decision",
+        "i": "freeform",
+        "r": "reply",
         "d": "mark_done",
         "w": "mark_waiting",
         "s": "snooze",
-        "i": "freeform",
         "t": "restore",
-        "r": "refresh",
+        "0": "close_item",
+        "m": "set_next",
+        "p": "set_priority",
+        "e": "set_due",
+        "x": "toggle_archive",
+        "o": "open_links",
+        "a": "add_item",
+        "g": "generate_options",
+        "v": "toggle_expand",
+        "u": "refresh",
         "\t": "next_tab",
+        "]": "next_tab",
+        "KEY_BTAB": "prev_tab",
+        "[": "prev_tab",
         "/": "search",
-        "N": "next_unread",
         "?": "help",
         "q": "quit",
-        # Not part of KEYS/keybar() — the list panel shows its own "↑↓ jk" hint
-        # in its border (see `app.draw_list`) rather than the shared key bar.
         "j": "move_down",
         "k": "move_up",
         "KEY_DOWN": "move_down",
         "KEY_UP": "move_up",
-        "0": "close_item",
+        "KEY_NPAGE": "page_down",
+        "KEY_PPAGE": "page_up",
+        "KEY_HOME": "move_first",
+        "KEY_END": "move_last",
+        "l": "focus_detail",
+        "KEY_RIGHT": "focus_detail",
+        "h": "focus_list",
+        "KEY_LEFT": "focus_list",
         **{str(n): "choose_option" for n in range(1, 10)},
     },
     "decision": {
@@ -74,15 +114,21 @@ _DISPATCH: dict[str, dict[str, str]] = {
         "KEY_ENTER": "confirm_option",
         " ": "confirm_option",
         "0": "close_item",
+        "c": "discard_decision",
         "j": "decision_down",
         "k": "decision_up",
         "KEY_DOWN": "decision_down",
         "KEY_UP": "decision_up",
         "g": "generate_options",
         "i": "freeform",
+        "r": "reply",
         "?": "help",
         "q": "quit",
         "\x1b": "back",
+        "h": "back",
+        "KEY_LEFT": "back",
+        "KEY_NPAGE": "decision_page_down",
+        "KEY_PPAGE": "decision_page_up",
         **{str(n): "choose_option" for n in range(1, 10)},
     },
     "report": {
@@ -95,24 +141,41 @@ _DISPATCH: dict[str, dict[str, str]] = {
         "?": "help",
         "q": "quit",
         "\x1b": "back",
+        "h": "back",
+        "KEY_LEFT": "back",
     },
     "help": {
         "q": "quit",
+        "?": "back",
         "\x1b": "back",
     },
 }
 
 
+def normalize(key: str) -> str:
+    """Letters are case-insensitive: `D` == `d`. Everything else (digits,
+    punctuation, named keys like KEY_UP) passes through unchanged."""
+    return key.lower() if len(key) == 1 and key.isascii() and key.isalpha() else key
+
+
 def handler_for(context: str, key: str) -> str | None:
-    return _DISPATCH.get(context, {}).get(key)
+    return _DISPATCH.get(context, {}).get(normalize(key))
 
 
 def for_context(context: str) -> tuple[KeyBinding, ...]:
     return tuple(k for k in KEYS if context in k.contexts)
 
 
+def keybar_bindings(context: str) -> tuple[KeyBinding, ...]:
+    wanted = KEYBAR.get(context)
+    bindings = for_context(context)
+    if wanted is None:
+        return bindings
+    return tuple(b for h in wanted for b in bindings if b.handler == h)
+
+
 def keybar(context: str, width: int) -> str:
-    parts = [f"{k.keys} {k.label}" for k in for_context(context)]
+    parts = [f"{k.keys} {k.label}" for k in keybar_bindings(context)]
     text = "  ".join(parts)
     return layout.truncate(text, width)
 
@@ -125,7 +188,7 @@ def keybar_segments(context: str, width: int) -> list[tuple[str, bool]]:
     bar = keybar(context, width)
     segments: list[tuple[str, bool]] = []
     consumed = 0
-    for binding in for_context(context):
+    for binding in keybar_bindings(context):
         for piece, is_key in ((binding.keys, True), (" ", False), (binding.label, False), ("  ", False)):
             if consumed >= len(bar):
                 return segments

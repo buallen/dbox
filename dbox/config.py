@@ -62,7 +62,9 @@ DEFAULTS: dict[str, Any] = {
     # screencasts, so a demo never shows a real account or machine name.
     # `refresh_interval` is how often `dbox refresh` is expected to run, in
     # seconds; the header's `↻ Ns` countdown is measured against it.
-    "ui": {"identity": "", "refresh_interval": 300},
+    # `theme`: "mono" (black / white / grey only, the default) or "color"
+    # (bright ANSI accents). `DBOX_THEME` overrides it.
+    "ui": {"identity": "", "refresh_interval": 300, "theme": "mono"},
     # Screenshot renderer (tools/shot.py). `font` pins the TrueType face used to
     # rasterize the character grid, as a path with an optional `#index` for a
     # TTC collection (e.g. "~/Library/Fonts/Sarasa-SuperTTC.ttc#217"); empty

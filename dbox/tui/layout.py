@@ -123,6 +123,7 @@ def compute(width: int, height: int) -> Layout:
     if width <= MIN_WIDTH or height <= MIN_HEIGHT:
         return Layout(width, height, True, False, False, *([EMPTY_RECT] * 6))
 
+    # 页头：高度够时是 6 行（黑白 DBOX logo + 信息块），矮窗口收成 1 行状态栏
     header_h = 6 if height >= SHORT_HEIGHT else 1
     show_ticker = height >= VERY_SHORT_HEIGHT
     tabs_h = 1

@@ -196,6 +196,27 @@ def latest_messages(item: Item, limit: int = 3) -> list[dict[str, Any]]:
     return msgs[-limit:] if limit > 0 else []
 
 
+_ME_ACTORS = ("kan", "tui", "user", "me")
+
+
+def unanswered_reply(item: Item) -> dict[str, Any] | None:
+    """对方有新回复、而你之后还没动过这一项：返回那条回复，否则 None。
+
+    「动过」= 你自己在会话里发过更晚的消息，或在决策箱里亲手做过操作（history 的
+    by 是你）。规则与旧版 `dbox_agent.unanswered_reply` 一致：这种事项即使状态是
+    「等对方」，也要回到「轮到我」——否则对方的回复会被藏在等对方里。"""
+    msgs = [m for st in (item.watch_state or {}).values() if isinstance(st, dict)
+            for m in (st.get("recent") or []) if isinstance(m, dict) and m.get("time")]
+    if not msgs:
+        return None
+    last = max(msgs, key=lambda m: str(m["time"]))
+    if last.get("kan") or last.get("me"):
+        return None
+    mine = [str(h.get("at") or "") for h in item.history if str(h.get("by") or "").lower() in _ME_ACTORS]
+    mine += [str(m["time"]) for m in msgs if m.get("kan") or m.get("me")]
+    return last if str(last["time"]) > max(mine, default="") else None
+
+
 def _tag_of(item: Item, run: Run | None) -> tuple[str, str]:
     if item.extra.get("pending_confirm"):
         return "pending_confirm", f"{theme.glyph('pending')} 待确认"
@@ -207,7 +228,10 @@ def _tag_of(item: Item, run: Run | None) -> tuple[str, str]:
         if run.status == db_mod.RUN_DONE and not run.consumed and not run.seen:
             return "new_report", f"{theme.glyph('new_report')} 新报告"
     if item.status == Status.WAITING.value:
-        return "waiting", f"{theme.glyph('reply')} 等你回"
+        # 以前这里一律写「等你回」，读起来像在等你——实际是在等对方（12-02 反馈）
+        if unanswered_reply(item) is not None:
+            return "replied", f"{theme.glyph('reply')} 对方回了"
+        return "waiting", "… 等对方"
     return "", ""
 
 
@@ -232,15 +256,20 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
     return rows
 
 
+def _back_to_me(row: RowVM) -> bool:
+    """「等对方」的事项，对方回了你还没动、或有你写的决定待确认 → 显示在「轮到我」。"""
+    return row.item.status == Status.WAITING.value and row.tag in ("replied", "pending_confirm")
+
+
 def rows_for_tab(rows: list[RowVM], tab: str) -> list[RowVM]:
     if tab == "all":
         return rows
     if tab == "todo":
-        return [r for r in rows if r.item.status == Status.TODO.value]
+        return [r for r in rows if r.item.status == Status.TODO.value or _back_to_me(r)]
     if tab == "running":
         return [r for r in rows if r.tag == "running"]
     if tab == "waiting":
-        return [r for r in rows if r.item.status == Status.WAITING.value]
+        return [r for r in rows if r.item.status == Status.WAITING.value and not _back_to_me(r)]
     if tab == "snoozed":
         return [r for r in rows if r.item.status == Status.SNOOZED.value]
     if tab == "ended":
@@ -487,6 +516,18 @@ def mutate_status(store: Store, item_id: str, status: str, note: str) -> None:
         store.save(data)
 
 
+# 暂缓（s）提示里的快捷选项，同旧版菜单：1 两小时后、2 明天 9 点、3 三天后、4 下周一 9 点
+_SNOOZE_CHOICES = {"1": "2h", "2": "明天 09:00", "3": "3d", "4": "下周一 09:00"}
+
+
+def _paint_page(win) -> None:
+    """Gives a window the theme's page color (the terminal's own). Windows that
+    can't take a background (test doubles) are left as they are."""
+    bkgd = getattr(win, "bkgd", None)
+    if bkgd is not None:
+        bkgd(" ", theme.THEME.base())
+
+
 def _wrap(text: str, width: int, max_lines: int = 12) -> list[str]:
     """按显示列宽折行（CJK 不切半字），保留原文换行；超过 max_lines 时末行补「…」。"""
     width = max(width, 4)
@@ -581,18 +622,24 @@ def _action_rows(actions: Any, width: int, indent: int, attr: int) -> list[tuple
 
 def _priority_attr(priority: str) -> int:
     if priority == "P0":
-        return theme.THEME.attr("error", bold=True)
+        return theme.THEME.attr("error", bold=True) if not theme.THEME.mono else curses.A_BOLD
     if priority == "P2":
         return theme.THEME.attr(dim=True)
     return 0
 
 
 def _tag_attr(tag: str) -> int:
+    if theme.THEME.mono:
+        # v6：状态是文字本身（新报告/执行中/对方回了…），只用粗细和灰度分轻重
+        if tag in ("failed", "new_report", "replied", "pending_confirm"):
+            return curses.A_BOLD
+        return theme.THEME.attr(dim=True)
     return {
         "running": theme.THEME.attr("accent"),
         "failed": theme.THEME.attr("error", bold=True),
         "new_report": theme.THEME.attr("success", bold=True),
-        "waiting": theme.THEME.attr("info"),
+        "waiting": theme.THEME.attr(dim=True),
+        "replied": theme.THEME.attr("warning", bold=True),
         "pending_confirm": theme.THEME.attr("warning", bold=True),
     }.get(tag, 0)
 
@@ -665,20 +712,49 @@ def _channel_line(stats: HeaderStats) -> str:
 
 
 def header_lines(stats: HeaderStats, now: float | None = None) -> tuple[tuple[str, str], ...]:
-    """The six `(左侧统计, 右侧胶囊)` pairs of the full dashboard header, in
-    design-v5.md's order. Split out from `draw_header` so the content can be
-    asserted without a curses window."""
-    counts = stats.counts
-    return (
-        (f"轮到我 {counts.get('todo', 0)}  执行中 {stats.running}  "
-         f"等对方 {counts.get('waiting', 0)}  暂缓 {counts.get('snoozed', 0)}",
-         f"{theme.glyph('pending')} {stats.pending} 待确认"),
-        (_activity_line(stats), f"{theme.glyph('new_report')} {stats.new_report} 新报告"),
-        (_agent_line(stats, now), f"{theme.glyph('play')} {stats.running} 执行中"),
-        (_pool_line(stats), f"{theme.glyph('failed')} {stats.failed} 执行失败"),
-        (_channel_line(stats), stats.clock),
-        (f"v{__version__}", stats.identity),
-    )
+    """v6 status line as `((left, right),)`: what the agent is doing and what's
+    waiting on you on the left, refresh time and clock on the right. Model
+    pool / Lark / version / identity moved to `?` help (clig.dev: developer
+    information is not shown by default)."""
+    if stats.run is not None:
+        agent = (f"{anim.spinner(now)} agent 在跑 {stats.running} · run {stats.run.id} "
+                 f"{int(round(stats.run_ratio * 100))}%" + (f" {stats.run_elapsed}" if stats.run_elapsed else ""))
+    else:
+        agent = "agent 空闲"
+    waiting = [f"待确认 {stats.pending}" if stats.pending else "",
+               f"新报告 {stats.new_report}" if stats.new_report else "",
+               f"执行失败 {stats.failed}" if stats.failed else ""]
+    left = "  ·  ".join(x for x in [agent, *waiting] if x)
+    right = f"刷新 {stats.last_refresh}  ·  {stats.clock}"
+    return ((left, right),)
+
+
+def about_lines(stats: HeaderStats) -> list[str]:
+    """The developer-facing facts the v5 header used to show, for `?` help."""
+    return [f"dbox v{__version__}", _pool_line(stats), _channel_line(stats),
+            _activity_line(stats), f"身份 {stats.identity}"]
+
+
+def header_block(stats: HeaderStats, now: float | None = None) -> list[tuple[str, str]]:
+    """The tall header's info block, as `(label, value)` rows beside the logo.
+    Only things you act on — what the agent is doing, what waits on you, how
+    fresh the data is; developer facts stay in `?` help."""
+    if stats.run is not None:
+        agent = (f"{anim.spinner(now)} 在跑 {stats.running} · run {stats.run.id} "
+                 f"{anim.bar(stats.run_ratio, HEADER_BAR_WIDTH)} {int(round(stats.run_ratio * 100))}%"
+                 + (f" {stats.run_elapsed}" if stats.run_elapsed else ""))
+    else:
+        agent = "空闲"
+    waiting = "  ·  ".join(x for x in (
+        f"{theme.glyph('pending')} 待确认 {stats.pending}" if stats.pending else "",
+        f"{theme.glyph('new_report')} 新报告 {stats.new_report}" if stats.new_report else "",
+        f"{theme.glyph('failed')} 执行失败 {stats.failed}" if stats.failed else "") if x) or "没有"
+    fresh = f"刷新 {stats.last_refresh}"
+    if stats.countdown:
+        fresh += f"  ·  {theme.glyph('refresh')} {stats.countdown // 60} 分钟后再刷"
+    return [("agent", agent), ("等你", waiting),
+            ("今日", f"{stats.spark}  {stats.actions_today} 动作 · {stats.decisions_today} 决策"),
+            ("数据", fresh)]
 
 
 def draw_header(win, stats: HeaderStats, now: float | None = None) -> None:
@@ -686,74 +762,51 @@ def draw_header(win, stats: HeaderStats, now: float | None = None) -> None:
     if h <= 0 or w <= 0:
         return
     win.erase()
-    counts = stats.counts
-
-    if h == 1:
-        left = (f"◆ DBOX  轮到我 {counts.get('todo', 0)} │ 执行中 {stats.running} │ "
-                f"等对方 {counts.get('waiting', 0)} │ 暂缓 {counts.get('snoozed', 0)}")
-        right = (f"{theme.glyph('pending')}{stats.pending} {theme.glyph('new_report')}{stats.new_report} "
-                 f"{anim.spinner(now)}{stats.running}  {stats.clock}")
-        widgets.text_row(win, 0, 0, w, left, right, right_attr=theme.THEME.attr(dim=True))
+    logo = splash.LOGO
+    logo_w = max((layout.display_width(ln) for ln in logo), default=0)
+    if h >= len(logo) and w >= logo_w + 40:
+        # 页头（12-02「上方还是应该有个很漂亮的 LOGO + 页头」）：黑白 logo + 右侧信息块
+        for i, line in enumerate(logo):
+            widgets.addstr(win, i, 0, line, curses.A_BOLD)
+        x = logo_w + 3
+        bw = w - x
+        widgets.text_row(win, 0, x, bw, "决策箱  ·  轮到你的事，一件一件处理完", stats.clock,
+                         curses.A_BOLD, right_attr=theme.THEME.attr(dim=True))
+        widgets.addstr(win, 1, x, "─" * max(bw, 0), theme.THEME.attr(dim=True))
+        for i, (label, value) in enumerate(header_block(stats, now)[: h - 2]):
+            widgets.addstr(win, 2 + i, x, layout.pad(label, 6), theme.THEME.attr(dim=True))
+            attr = curses.A_BOLD if label == "等你" and value != "没有" else 0
+            widgets.addstr(win, 2 + i, x + 7, layout.truncate(value, max(bw - 7, 0)), attr)
         return
-
-    logo_lines = splash.LOGO
-    logo_w = max((layout.display_width(ln) for ln in logo_lines), default=0)
-    show_logo = w >= logo_w + 24
-    content_x = logo_w + 2 if show_logo else 0
-    content_w = max(w - content_x, 0)
-
-    if show_logo:
-        for i, line in enumerate(logo_lines[:h]):
-            widgets.addstr(win, i, 0, line, theme.THEME.attr(splash.logo_tone(i), bold=True))
-
-    stat_attrs = (
-        curses.A_BOLD,
-        theme.THEME.attr("accent"),
-        theme.THEME.attr("accent") if stats.run is not None else theme.THEME.attr(dim=True),
-        theme.THEME.attr(dim=True),
-        theme.THEME.attr(dim=True),
-        theme.THEME.attr(dim=True),
-    )
-    # One semantic color per pill (design-v5.md 仪表头 右侧四胶囊); the
-    # 新报告 pill pulses so a report that landed while you were away catches
-    # the eye instead of sitting there as another static number.
-    pill_attrs = (
-        theme.THEME.attr("warning", bold=True),
-        widgets.pulse_attr(theme.THEME.attr("success"), now) if stats.new_report
-        else theme.THEME.attr(dim=True),
-        theme.THEME.attr("accent", bold=True),
-        theme.THEME.attr("error", bold=True),
-        theme.THEME.attr(dim=True),
-        theme.THEME.attr(dim=True),
-    )
-    for i, (left, right) in enumerate(header_lines(stats, now)[:h]):
-        widgets.text_row(win, i, content_x, content_w, left, right,
-                         stat_attrs[i], right_attr=pill_attrs[i])
+    (left, right), = header_lines(stats, now)
+    brand = "dbox  "
+    widgets.addstr(win, 0, 0, layout.truncate(brand, w), curses.A_BOLD)
+    bw = layout.display_width(brand)
+    widgets.text_row(win, 0, bw, max(w - bw, 0), left, right,
+                     curses.A_BOLD if stats.failed or stats.pending else 0,
+                     right_attr=theme.THEME.attr(dim=True))
 
 
 def draw_tabs(win, tab: str, counts: dict[str, int]) -> None:
+    """分类：当前分类反白，其余灰；右边只留「? 帮助」——其余键在底栏。"""
     h, w = win.getmaxyx()
     if h <= 0 or w <= 0:
         return
     win.erase()
-    sep = " │ "
+    gap = "   "
     x = 0
     for i, (key, label) in enumerate(TABS):
         text = label if key == "ended" else f"{label} {counts.get(key, 0)}"
+        text = f" {text} "
         text_w = layout.display_width(text)
         if x + text_w > w:
             break
-        attr = theme.THEME.attr("accent", reverse=True) if key == tab else theme.THEME.attr(dim=True)
+        attr = (curses.A_REVERSE | curses.A_BOLD) if key == tab else theme.THEME.attr(dim=True)
         widgets.addstr(win, 0, x, text, attr)
-        x += text_w
-        if i < len(TABS) - 1 and x + layout.display_width(sep) <= w:
-            widgets.addstr(win, 0, x, sep, theme.THEME.attr(dim=True))
-            x += layout.display_width(sep)
-
-    hint = "/ 搜索 · N 下条新动静 · Tab 切换"
-    hint_w = layout.display_width(hint)
-    if w - x > hint_w + 2:
-        widgets.addstr(win, 0, w - hint_w, hint, curses.A_DIM)
+        x += text_w + (len(gap) if i < len(TABS) - 1 else 0)
+    hint = "? 帮助"
+    if w - x > layout.display_width(hint) + 2:
+        widgets.addstr(win, 0, w - layout.display_width(hint) - 1, hint, theme.THEME.attr(dim=True))
 
 
 TAG_COLUMN_WIDTH = 12
@@ -778,7 +831,11 @@ def _row_subtitle(vm: RowVM) -> str:
     return f"{head} → {tail or '暂无下一步'}"
 
 
-def draw_list(win, vms: list[RowVM], sel: int, label: str, now: float | None = None) -> None:
+def draw_list(win, vms: list[RowVM], sel: int, label: str, now: float | None = None,
+              busy: dict[str, str] | None = None) -> None:
+    """`busy` = App.busy: rows with a background call in flight show a spinner
+    tag (「处理中」) so the user can move on and still see what is pending."""
+    busy = busy or {}
     h, w = win.getmaxyx()
     if h < 2 or w < 2:
         return
@@ -810,15 +867,19 @@ def draw_list(win, vms: list[RowVM], sel: int, label: str, now: float | None = N
             break
         selected = curses.A_REVERSE if start + row_i == sel else 0
         base = _priority_attr(vm.item.priority) | selected
+        if selected and theme.THEME.mono:
+            base = curses.A_REVERSE | curses.A_BOLD     # 选中行：整行反白，不带颜色
         tag_attr = (_tag_attr(vm.tag) | selected) if vm.tag else base
-        if vm.tag == "new_report":
+        if vm.item.id in busy:
+            tag_attr = theme.THEME.attr("accent") | selected
+        if vm.tag == "new_report" and not theme.THEME.mono:
             tag_attr = widgets.pulse_attr(tag_attr, now)
         unread_mark = theme.glyph("unread") if vm.item.unread else " "
         title = layout.truncate(vm.item.title, max(iw - TAG_COLUMN_WIDTH - age_w - 12, 4))
         left1 = f"{unread_mark}{vm.item.priority} {vm.item.id} {title}"
         widgets.list_row(
             win, y, ix, iw, left1,
-            tag=_tag_label(vm, now), age=vm.age,
+            tag=(f"{anim.spinner(now)} 处理中" if vm.item.id in busy else _tag_label(vm, now)), age=vm.age,
             attr=base | (curses.A_BOLD if vm.item.unread else 0),
             tag_attr=tag_attr, age_attr=theme.THEME.attr(dim=True) | selected,
             tag_width=TAG_COLUMN_WIDTH, age_width=age_w,
@@ -828,7 +889,7 @@ def draw_list(win, vms: list[RowVM], sel: int, label: str, now: float | None = N
 
 LIST_ROW_STRIDE = 3
 
-_EXPAND_HINT = "v 展开：来龙去脉 / 背景 / 链接 / 处理记录 / 全部报告"
+_EXPAND_HINT = "v 展开：背景 / 链接 / 处理记录"
 _STEP_LABELS = {
     "started": "启动 agent",
     "pool_exhausted": "模型池全部冷却中，未启动",
@@ -891,7 +952,8 @@ def _situation(conn, vm: RowVM) -> str:
 
 
 def _detail_lines(vm: RowVM, conn, width: int, now: float | None,
-                  data_dir: Path | str | None) -> list[tuple[str, int]]:
+                  data_dir: Path | str | None, *, full_report: bool = False,
+                  expanded: bool = False) -> list[tuple[str, int]]:
     """design-v5.md 详情面板 order: 标题 → 人/来源/跟踪 → agent 执行 →
     现在卡在哪 → 推荐动作 → 下一步 → 最新消息."""
     section = _SECTION_ATTR()
@@ -927,6 +989,25 @@ def _detail_lines(vm: RowVM, conn, width: int, now: float | None,
                           theme.THEME.attr(tone, bold=True)))
         for mark, stamp, label in run_steps(vm.run, data_dir):
             lines.append((f"  {mark} {stamp} {label}".rstrip(), dim))
+        if vm.run.status == db_mod.RUN_DONE and vm.run.report_json:
+            # 报告结论直接放在这里，不用先知道有个 R 键才看得到（12-02 反馈「有新报告但不知道在哪看」）
+            secs = dict(_report_sections(vm, vm.run))
+            fresh = not vm.run.seen and not vm.run.consumed
+            lines.append(("", 0))
+            lines.append((f"  {'● 新报告 · ' if fresh else ''}结论", theme.THEME.attr("success", bold=True)))
+            lines.extend(_bullets(" ".join(x.lstrip("· ") for x in secs.get("结论", [])), width,
+                                  indent=2, max_items=4, max_lines=2))
+            if full_report:
+                # 决策面板里看完整报告（12-02 起没有单独的报告键，回车进来就是）
+                for key in ("已做", "发现", "建议", "下一步"):
+                    if secs.get(key):
+                        lines.append((f"  {key}", theme.THEME.attr("success", bold=True)))
+                        for entry in secs[key]:
+                            lines.extend(_bullets(entry.lstrip("· "), width, indent=2, max_items=3, max_lines=3))
+            else:
+                counts = " · ".join(f"{k} {len(secs[k])} 条" for k in ("已做", "发现", "建议", "下一步") if secs.get(k))
+                lines.append(("  回车进决策面板看完整报告" + (f"（{counts}）" if counts else ""),
+                              theme.THEME.attr("success")))
         if vm.run.status == db_mod.RUN_FAILED and vm.run.error:
             lines.append((f"  上次失败：{vm.run.error}", theme.THEME.attr("error")))
             lines.append(("  重跑：↵ 进决策，选「派 agent」的选项回车；R 看这次的报告", dim))
@@ -965,37 +1046,90 @@ def _detail_lines(vm: RowVM, conn, width: int, now: float | None,
             lines.append((f"{stamp}  {who}", theme.THEME.attr("magenta", bold=True)))
             lines.extend(_bullets(str(msg.get("text") or ""), width, indent=2, max_items=3,
                                   max_lines=1, attr=dim))
+    if expanded:
+        # v 展开（旧版同款）：背景 / 链接 / 处理记录
+        if vm.item.context:
+            lines.append(("", 0))
+            lines.append((f"{theme.glyph('section')}背景", section))
+            lines.extend(_bullets(vm.item.context, width, max_items=12, max_lines=3))
+        if vm.item.links:
+            lines.append(("", 0))
+            lines.append((f"{theme.glyph('section')}链接  （o 打开）", section))
+            lines.extend((f"· {layout.truncate(str(link), width - 2)}", 0) for link in vm.item.links[:10])
+        if vm.item.history:
+            lines.append(("", 0))
+            lines.append((f"{theme.glyph('section')}处理记录", section))
+            for h in list(reversed(vm.item.history))[:20]:
+                head = f"{str(h.get('at') or '')[5:]} {h.get('by') or ''} "
+                for k, line in enumerate(_wrap(str(h.get("note") or ""), width - 12, 2)):
+                    lines.append(((head if k == 0 else " " * 12) + line, dim if k else 0))
     return lines
 
 
+_ACTIONABLE = ("推荐动作", "选一个动作", "对方回了", "按你写的")
+
+
+def _timeline(lines: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """v6 右栏（参考 Clack 的步骤时间线）：每节标题变成节点——要你处理的 ◆，
+    信息 ◇——节内正文挂在一条竖线 │ 上，节与节之间也由竖线连着。
+    标题行和元信息（第一节之前）原样保留。"""
+    sec = theme.glyph("section")
+    out: list[tuple[str, int]] = []
+    started = False
+    for text, attr in lines:
+        if text.startswith(sec):
+            title = text[len(sec):]
+            node = "◆" if any(k in title for k in _ACTIONABLE) else "◇"
+            out.append((f"{node} {title}", curses.A_BOLD))
+            started = True
+        elif not started:
+            out.append((text, attr))
+        elif text == "":
+            out.append(("│", theme.THEME.attr(dim=True)))
+        else:
+            out.append((f"│ {text}", attr))
+    if started:
+        out.append(("└", theme.THEME.attr(dim=True)))
+    return out
+
+
 def draw_detail(win, vm: RowVM | None, conn=None, now: float | None = None,
-                data_dir: Path | str | None = None) -> None:
+                data_dir: Path | str | None = None, *, offset: int = 0, expanded: bool = False,
+                focused: bool = False) -> int:
+    """Returns the offset actually used (clamped), so j/k can't scroll past the end."""
     h, w = win.getmaxyx()
     if h < 2 or w < 2:
-        return
+        return 0
     win.erase()
     if vm is None:
-        widgets.draw_panel(win, title="详情", attr=theme.THEME.attr(dim=True),
-                           title_attr=theme.THEME.attr("accent"))
-        return
-    widgets.draw_panel(win, title=f"{vm.item.id} · {vm.item.kind} · {vm.item.priority}", title_right="详情",
-                       attr=theme.THEME.attr(dim=True), title_attr=theme.THEME.attr("accent"))
+        widgets.draw_panel(win, title="详情", attr=theme.THEME.attr(dim=True), divider=True)
+        return 0
+    widgets.draw_panel(win, title=f"{vm.item.id} · {vm.item.kind} · {vm.item.priority}",
+                       title_right="j/k 滚动 · h 回列表" if focused else "",
+                       attr=theme.THEME.attr(dim=True), divider=True)
     iy, ix, ih, iw = widgets.inner_rect(win)
     if ih <= 0 or iw <= 0:
-        return
+        return 0
 
     # The expand hint owns the last inner row (design-v5.md 详情面板 底部提示),
     # so the body only ever gets the rows above it.
     hint_room = 1 if ih > 4 else 0
     body_h = ih - hint_room
-    for row_i, (text, attr) in enumerate(_detail_lines(vm, conn, iw, now, data_dir)[:body_h]):
+    lines = _timeline(_detail_lines(vm, conn, iw - 2, now, data_dir, expanded=expanded))
+    offset = max(0, min(offset, max(len(lines) - body_h, 0)))
+    for row_i, (text, attr) in enumerate(lines[offset:offset + body_h]):
         widgets.addstr(win, iy + row_i, ix, layout.truncate(text, iw), attr)
     if hint_room:
-        widgets.addstr(win, iy + ih - 1, ix, layout.truncate(_EXPAND_HINT, iw), theme.THEME.attr(dim=True))
+        hint = "v 收起" if expanded else _EXPAND_HINT
+        if len(lines) > body_h and not focused:
+            hint += "  ·  l 滚动"
+        widgets.addstr(win, iy + ih - 1, ix, layout.truncate(hint, iw), theme.THEME.attr(dim=True))
+    return offset
 
 
 def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, generating: bool = False,
-                  options: list[dict[str, Any]] | None = None, origin: str = "", busy: str = "") -> None:
+                  options: list[dict[str, Any]] | None = None, origin: str = "", busy: str = "",
+                  offset: int = 0) -> int:
     """`options` overrides the item's stored option set (the App passes the
     actions it turned typed text into, with that text as `origin`); `busy`
     is what's running for this item right now, shown instead of the options."""
@@ -1005,9 +1139,9 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
     win.erase()
     if generating and not busy:
         busy = "正在生成选项…"
-    right_title = anim.spinner(now) if (busy or (vm.run and vm.run.status in db_mod.RUN_IN_FLIGHT)) else "决策"
+    right_title = anim.spinner(now) if (busy or (vm.run and vm.run.status in db_mod.RUN_IN_FLIGHT)) else ""
     widgets.draw_panel(win, title=f"{vm.item.id} · {vm.item.kind} · {vm.item.priority}", title_right=right_title,
-                       attr=theme.THEME.attr(dim=True), title_attr=theme.THEME.attr("accent"))
+                       attr=theme.THEME.attr(dim=True), divider=True)
     iy, ix, ih, iw = widgets.inner_rect(win)
     if ih <= 0 or iw <= 0:
         return
@@ -1027,32 +1161,37 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
     options = options if options is not None else options_for(vm)
     sel = max(0, min(sel, len(options) - 1)) if options else 0
     dim = theme.THEME.attr(dim=True)
+    # v6 选项区（参考 Clack 的单选）：◆ 节点 + 竖线，● 选中 / ○ 未选，选中项展开「将执行」
+    bar = ("│", dim)
     rows: list[tuple[str, int]] = []
-    if origin:
-        for line in _wrap(f"按你写的「{origin}」落成的动作（回车执行，Esc 放弃）：", iw, 3):
-            rows.append((line, theme.THEME.attr("accent")))
-        rows.append(("", 0))
+    head_title = f"◆ 按你写的「{origin}」落成的动作" if origin else "◆ 选一个动作"
+    for k, line in enumerate(_wrap(head_title, iw, 2)):
+        rows.append((line if k == 0 else f"  {line}", curses.A_BOLD))
+    rows.append((f"│ {'回车执行 · c 丢掉 · Esc 先放着' if origin else '回车执行 · j/k 换 · Esc 返回'}", dim))
+    rows.append(bar)
     for i, opt in enumerate(options):
         chosen = i == sel
-        marker = theme.glyph("cursor") if chosen else " "
-        attr = (theme.THEME.attr("accent", reverse=True) if chosen
-                else (theme.THEME.attr("accent", bold=True) if opt.get("recommended") else 0))
-        for j, line in enumerate(_wrap(_opt_text(opt), iw - 6, 3)):
-            rows.append((layout.pad((f"{marker} {i + 1}  " if j == 0 else "      ") + line, iw), attr))
-        for line in _wrap(str(opt.get("why") or ""), iw - 6, 2):
-            rows.append((f"      {line}", dim))
+        dot = "●" if chosen else "○"
+        title_attr = (curses.A_REVERSE | curses.A_BOLD) if chosen else 0
+        for j, line in enumerate(_wrap(_opt_text(opt), iw - 8, 3)):
+            lead = f"│ {dot} {i + 1}  " if j == 0 else "│      "
+            rows.append((lead + line, title_attr if j == 0 or chosen else 0))
+        for line in _wrap(str(opt.get("why") or ""), iw - 8, 2):
+            rows.append((f"│      {line}", dim))
         if chosen:
-            # 选中项要做什么：逐个动作分行，长的回复/指令拆成一条条（design-v5.md 决策面板「预览」）
-            ok = theme.THEME.attr("success")
-            acts = _action_rows(opt.get("actions"), iw, 6, ok)
-            rows.append(("", 0))
-            rows.append(("      将执行", ok | curses.A_BOLD))
-            rows.extend(acts or [("        （没有可执行的动作：按 i 自己写决定，或 g 重新出选项）", dim)])
-        rows.append(("", 0))
-    rows.append(("  0  关闭此项（不发任何消息，可在「已结束」里恢复）", dim))
+            acts = _action_rows(opt.get("actions"), iw - 2, 6, 0)
+            rows.append(("│", dim))
+            rows.append(("│      将执行", curses.A_BOLD))
+            rows.extend((f"│{text[1:]}", attr) for text, attr in acts)
+            if not acts:
+                rows.append(("│        没有可执行的动作：按 i 自己写决定，或 g 重新出选项", dim))
+        rows.append(bar)
+    rows.append(("│ ○ 0  关闭此项", dim))
+    rows.append(("│      不发任何消息，可在「已结束」里按 t 恢复", dim))
+    head = rows + [("└", dim)]
 
-    # 剩余空间放这件事的上下文，决策时不用再切回详情
-    context = _detail_lines(vm, None, iw, now, None)[2:]
+    # 下面接这件事的上下文（报告、卡在哪、消息），同样是时间线；PgDn/PgUp 翻
+    context = _detail_lines(vm, None, iw - 2, now, None, full_report=True)[2:]
     skip = False
     ctx_rows: list[tuple[str, int]] = []
     for text, attr in context:
@@ -1060,13 +1199,15 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
             skip = "推荐动作" in text
         if not skip:
             ctx_rows.append((text, attr))
-    if ctx_rows:
-        rows.append(("", 0))
-        rows.append(("─" * iw, dim))
-        rows.extend(ctx_rows)
-
-    for row_i, (text, attr) in enumerate(rows[:ih]):
+    tail = _timeline(ctx_rows) if ctx_rows else []
+    room = max(ih - len(head), 0)
+    offset = max(0, min(offset, max(len(tail) - room, 0)))
+    shown = head + tail[offset:offset + room]
+    if len(tail) > room and room > 1:
+        shown = shown[:ih - 1] + [(f"  … PgDn/PgUp 翻看下面（{offset + room}/{len(tail)}）", dim)]
+    for row_i, (text, attr) in enumerate(shown[:ih]):
         widgets.addstr(win, iy + row_i, ix, layout.truncate(text, iw), attr)
+    return offset
 
 
 def _execution_summary(run: Run | None) -> str:
@@ -1188,13 +1329,17 @@ class App:
         # instead of resurrecting a decision the user threw away.
         self._interpret_gen: dict[str, int] = {}
         self.report_scroll = 0
+        self.focus = "list"          # h/l：j/k 移动列表，还是滚动右边详情
+        self.detail_off = 0
+        self.decision_off = 0
+        self.expanded = False
         self._dirty = False
         # Results of finished background calls, oldest first. A list, not one
         # slot: two workers finishing between frames must not lose a message.
         self._worker_messages: list[str] = []
         self._wins: list = []
         self.reload()
-        theme.THEME.setup()
+        theme.THEME.setup(((self.cfg.get("ui") or {}).get("theme")) or None)
 
     def reload(self) -> None:
         """Rebuild everything derived from the store/db in one pass. The header
@@ -1211,6 +1356,15 @@ class App:
             cur = self.current()
             anchor = cur.item.id if cur is not None else None
         self.rows = build_rows(self.store, self.conn)
+        # Typed decisions waiting for confirmation live in agent.db (so they
+        # survive quitting and show up in the legacy TUI / Lark too); entries
+        # without a gid come from an engine that doesn't persist them.
+        kept = {k: v for k, v in self.interpreted.items() if not v.get("gid")}
+        pending = generate_mod.pending_interprets(self.conn) if self.conn is not None else {}
+        self.interpreted = {**pending, **kept}
+        self.rows = [replace(r, tag="pending_confirm", tag_label=f"{theme.glyph('pending')} 待确认")
+                     if r.item.id in self.interpreted and r.tag not in ("running",) else r
+                     for r in self.rows]
         self.stats = collect_stats(self.rows, self.conn, self.cfg,
                                    self.store.load().get("last_refresh"))
         self.ticker = build_ticker(self.rows, self.conn, self.stats)
@@ -1268,6 +1422,7 @@ class App:
     def draw(self, scr, now: float | None = None, clock_now: datetime | None = None) -> None:
         h, w = scr.getmaxyx()
         lo = layout.compute(w, h)
+        _paint_page(scr)
         scr.erase()
         self._wins = []
         if lo.too_small:
@@ -1284,20 +1439,23 @@ class App:
 
         vms = self.visible_rows()
         label = dict(TABS).get(self.tab, self.tab)
-        draw_list(self._win(lo.left.h, lo.left.w, lo.left.y, lo.left.x), vms, self.sel, label, now)
+        draw_list(self._win(lo.left.h, lo.left.w, lo.left.y, lo.left.x), vms, self.sel, label, now, self.busy)
 
         cur = self.current()
         if not lo.right.empty:
             right_win = self._win(lo.right.h, lo.right.w, lo.right.y, lo.right.x)
             if self.mode == "decision" and cur is not None:
                 pending = self.interpreted.get(cur.item.id)
-                draw_decision(right_win, cur, self.decision_sel, now,
+                self.decision_off = draw_decision(right_win, cur, self.decision_sel, now,
                               generating=cur.item.id in self.generating,
                               options=pending["options"] if pending else None,
                               origin=pending["text"] if pending else "",
-                              busy=self.busy.get(cur.item.id, ""))
+                              busy=self.busy.get(cur.item.id, ""),
+                              offset=self.decision_off) or 0
             else:
-                draw_detail(right_win, cur, self.conn, now, self.store.data_dir)
+                self.detail_off = draw_detail(right_win, cur, self.conn, now, self.store.data_dir,
+                                              offset=self.detail_off, expanded=self.expanded,
+                                              focused=self.focus == "detail")
 
         if lo.show_ticker:
             draw_ticker(self._win(lo.ticker.h, lo.ticker.w, lo.ticker.y, lo.ticker.x),
@@ -1313,6 +1471,7 @@ class App:
 
     def _win(self, h: int, w: int, y: int, x: int):
         win = curses.newwin(h, w, y, x)
+        _paint_page(win)
         self._wins.append(win)
         return win
 
@@ -1320,22 +1479,31 @@ class App:
         cur = self.current()
         if cur is None:
             return
+        _paint_page(scr)
         self.report_scroll = draw_report(scr, cur, cur.run, now, self.report_scroll)
 
     def draw_splash(self, scr, elapsed: float, now: float | None = None) -> None:
+        _paint_page(scr)
         draw_splash(scr, elapsed, now)
 
     # -- handlers (dispatched by name from keys._DISPATCH; see run()) --
     def open_decision(self) -> None:
-        if self.current() is not None:
+        """回车：决策面板。agent 报告也在这里看（12-02 起不再单设报告键），打开即算看过。"""
+        cur = self.current()
+        if cur is not None:
             self.mode = "decision"
             self.decision_sel = 0
+            self.decision_off = 0
+            if cur.run is not None and not cur.run.seen and cur.run.report_json and self.conn is not None:
+                self.conn.execute("UPDATE runs SET seen=1 WHERE id=?", (cur.run.id,))
+                self.conn.commit()
 
     def open_report(self) -> None:
         cur = self.current()
         if cur is None:
             self.message = "没有可看的报告"
             return
+        self._report_from = self.mode if self.mode in ("list", "decision") else "list"
         self.mode = "report"
         self.report_scroll = 0
         if cur.run is not None and not cur.run.seen and self.conn is not None:
@@ -1353,17 +1521,28 @@ class App:
         self.report_scroll += 20
 
     def back(self) -> None:
-        cur = self.current()
-        if self.mode == "decision" and cur is not None:
-            self._cancel_interpret(cur.item.id)
-        self.mode = "list"
+        """Esc：离开面板。写好的决定不会因此丢掉——它留着「★ 待确认」，要丢按 x。"""
+        self.mode = getattr(self, "_report_from", "list") if self.mode == "report" else "list"
+        self._report_from = "list"
         self.reload()
 
-    def mark_done(self) -> None:
-        self._mutate(Status.DONE.value, "tui 标记完成", "标记完成")
+    def discard_decision(self) -> None:
+        """x：丢掉按你写的话落成的那组动作，回到 agent 出的选项。"""
+        cur = self.current()
+        if cur is None or cur.item.id not in self.interpreted:
+            self.message = "这一项没有待确认的决定"
+            return
+        text = self.interpreted[cur.item.id].get("text") or ""
+        self._cancel_interpret(cur.item.id)
+        self.decision_sel = 0
+        self.message = f"已丢掉「{text[:20]}」，回到 agent 出的选项"
+        self.reload()
 
-    def mark_waiting(self) -> None:
-        self._mutate(Status.WAITING.value, "tui 标记等对方", "标记等对方")
+    def mark_done(self, note: str = "") -> None:
+        self._mutate(Status.DONE.value, "tui 标记完成", "标记完成", note)
+
+    def mark_waiting(self, note: str = "") -> None:
+        self._mutate(Status.WAITING.value, "tui 标记等对方", "标记等对方", note)
 
     def restore(self) -> None:
         self._mutate(Status.TODO.value, "tui 恢复为待处理", "恢复为待处理")
@@ -1372,7 +1551,7 @@ class App:
         cur = self.current()
         if cur is None:
             return
-        until = until.strip()
+        until = _SNOOZE_CHOICES.get(until.strip(), until.strip())
         if engine_mod.enabled(self.cfg):
             if not until:
                 self.message = "没有暂缓：要写暂缓到什么时候（如 明天 10:00、周五、3d）"
@@ -1382,16 +1561,165 @@ class App:
             return
         self._mutate(Status.SNOOZED.value, "tui 标记暂缓" + (f"（到 {until}）" if until else ""), "暂缓")
 
-    def _mutate(self, status: str, note: str, label: str = "") -> None:
+    def _mutate(self, status: str, note: str, label: str = "", remark: str = "") -> None:
+        """改状态；`remark` 是 d/w 时顺手补的一句备注（旧版同款，可空）。"""
+        cur = self.current()
+        if cur is None:
+            return
+        remark = remark.strip()
+        if engine_mod.enabled(self.cfg):
+            actions = [{"type": "status", "to": status}] + ([{"type": "note", "text": remark}] if remark else [])
+            self._execute(cur.item.id, {"label": label or note, "actions": actions}, label or note)
+            return
+        mutate_status(self.store, cur.item.id, status, note + (f"：{remark}" if remark else ""))
+        self.reload()
+
+    # -- 旧版的单键编辑（r m p e x o a），12-02 按旧版键位补齐 --
+
+    def _edit(self, label: str, actions: list[dict[str, Any]]) -> None:
         cur = self.current()
         if cur is None:
             return
         if engine_mod.enabled(self.cfg):
-            self._execute(cur.item.id, {"label": label or note,
-                                        "actions": [{"type": "status", "to": status}]}, label or note)
+            self._execute(cur.item.id, {"label": label, "actions": actions}, label)
             return
-        mutate_status(self.store, cur.item.id, status, note)
+        from ..agents import execute as execute_mod
+        try:
+            execute_mod.run_option_actions(self.store, cur.item.id, {"title": label, "actions": actions},
+                                           handlers={}, actor=execute_mod.ACTOR_USER)
+            self.message = f"✓ {cur.item.id} {label}"
+        except Exception as exc:  # noqa: BLE001
+            self.message = f"✗ {cur.item.id} 没有执行：{exc}"
         self.reload()
+
+    def reply(self, text: str = "") -> None:
+        """r：写回复。不直接发——先放进决策面板给你看一眼，回车才发（发错了收不回）。"""
+        text = text.strip()
+        cur = self.current()
+        if not text or cur is None:
+            return
+        self.interpreted[cur.item.id] = {"text": f"回复：{text}", "options": agent_options.normalize(
+            [{"label": f"回复：{text}", "actions": [{"type": "reply", "text": text}]}])}
+        self.mode = "decision"
+        self.decision_sel = 0
+        self.message = f"{cur.item.id} 回复已备好：看右边，回车发出，c 丢掉"
+
+    def set_next(self, text: str = "") -> None:
+        if text.strip():
+            self._edit(f"下一步 = {text.strip()}", [{"type": "next", "text": text.strip()}])
+
+    def set_priority(self, text: str = "") -> None:
+        value = text.strip().upper()
+        value = f"P{value}" if value in ("0", "1", "2", "3") else value
+        if value in ("P0", "P1", "P2", "P3"):
+            self._edit(f"优先级 = {value}", [{"type": "priority", "to": value}])
+        elif value:
+            self.message = "优先级写 P0 / P1 / P2（或 0 / 1 / 2）"
+
+    def set_due(self, text: str = "") -> None:
+        value = text.strip()
+        if re.fullmatch(r"\d{1,2}-\d{1,2}", value):
+            mo, d = value.split("-")
+            value = f"{_now().year}-{int(mo):02d}-{int(d):02d}"
+        if value and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            self.message = "截止日写 12-05 或 2026-12-05"
+            return
+        if value:
+            self._edit(f"截止 = {value}", [{"type": "due", "text": value}])
+
+    def toggle_archive(self) -> None:
+        cur = self.current()
+        if cur is None:
+            return
+        if cur.item.status == Status.ARCHIVED.value:
+            self._mutate(Status.TODO.value, "tui 从归档恢复", "从归档恢复")
+        else:
+            self._mutate(Status.ARCHIVED.value, "tui 归档", "归档（x 可恢复）")
+
+    def open_links(self) -> None:
+        cur = self.current()
+        if cur is None:
+            return
+        urls = [m.group(0) for ln in cur.item.links or [] for m in [re.search(r"https?://\S+", str(ln))] if m]
+        if not urls:
+            self.message = "没有可打开的链接"
+            return
+        import subprocess
+        import sys
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        for url in urls[:3]:
+            subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.message = f"已在浏览器打开 {min(len(urls), 3)} 个链接" + (f"（共 {len(urls)} 个）" if len(urls) > 3 else "")
+
+    def add_item(self, title: str = "") -> None:
+        title = title.strip()
+        if not title:
+            return
+        if engine_mod.enabled(self.cfg):
+            def work() -> str:
+                reply = engine_mod.call(self.cfg, "add", {"title": title}, timeout=60)
+                return (f"✓ {reply.get('message') or '已新建'}" if reply.get("ok")
+                        else f"✗ 没有新建：{reply.get('message')}")
+            self._in_background("+", "正在新建…", work)
+            return
+        with self.store.locked():
+            data = self.store.load(force=True)
+            nums = [int(m.group(1)) for r in data.get("items", [])
+                    for m in [re.fullmatch(r"D(\d+)", str(r.get("id")))] if m]
+            new_id = f"D{max(nums, default=0) + 1:02d}"
+            stamp = _now().strftime("%Y-%m-%d %H:%M")
+            data.setdefault("items", []).append({
+                "id": new_id, "title": title, "kind": "跟进", "priority": "P1", "status": "todo", "who": "",
+                "due": None, "next": "", "context": "", "links": [], "watch": [], "created": stamp,
+                "unread": False, "history": [{"at": stamp, "by": "tui", "note": "新建"}]})
+            self.store.save(data)
+        self.message = f"✓ 已新建 {new_id}"
+        self.reload()
+
+    # -- 导航（旧版：h/l 焦点、PgUp/PgDn 翻页、Home/End、[ ] 切分类、v 展开） --
+
+    def focus_detail(self) -> None:
+        self.focus = "detail"
+
+    def focus_list(self) -> None:
+        self.focus = "list"
+
+    def toggle_expand(self) -> None:
+        self.expanded = not self.expanded
+        self.detail_off = 0
+
+    def page_down(self) -> None:
+        if self.focus == "detail":
+            self.detail_off += 10
+            return
+        rows = self.visible_rows()
+        if rows:
+            self.sel = min(self.sel + 5, len(rows) - 1)
+
+    def page_up(self) -> None:
+        if self.focus == "detail":
+            self.detail_off = max(self.detail_off - 10, 0)
+            return
+        self.sel = max(self.sel - 5, 0)
+
+    def move_first(self) -> None:
+        self.sel = 0
+        self.detail_off = 0
+
+    def move_last(self) -> None:
+        self.sel = max(len(self.visible_rows()) - 1, 0)
+        self.detail_off = 0
+
+    def prev_tab(self) -> None:
+        order = [key for key, _ in TABS]
+        self.tab = order[(order.index(self.tab) - 1) % len(order)]
+        self.sel = 0
+
+    def decision_page_down(self) -> None:
+        self.decision_off += 10
+
+    def decision_page_up(self) -> None:
+        self.decision_off = max(self.decision_off - 10, 0)
 
     # -- engine calls (`[engine] cmd`), always off the UI thread --
 
@@ -1418,11 +1746,13 @@ class App:
         self.message = f"{item_id} {label}"
         return True
 
-    def _execute(self, item_id: str, option: dict[str, Any], what: str, origin: str = "") -> None:
+    def _execute(self, item_id: str, option: dict[str, Any], what: str, origin: str = "",
+                 gid: int | None = None) -> None:
         def work() -> str:
             reply = engine_mod.call(self.cfg, "execute",
                                     {"item_id": item_id, "option": option, "origin": origin or None})
             if reply.get("ok"):
+                self._consume_from_worker(gid)
                 self.interpreted.pop(item_id, None)
                 return f"✓ {item_id} {reply.get('message') or what}"
             return f"✗ {item_id} 没有执行：{reply.get('message') or '执行引擎返回失败'}"
@@ -1447,8 +1777,20 @@ class App:
         self.message = "↻ 已在后台刷新，有变化屏幕会自己更新"
 
     def _cancel_interpret(self, item_id: str) -> None:
-        self.interpreted.pop(item_id, None)
+        entry = self.interpreted.pop(item_id, None)
         self._interpret_gen[item_id] = self._interpret_gen.get(item_id, 0) + 1
+        if entry and entry.get("gid") and self.conn is not None:
+            generate_mod.consume(self.conn, entry["gid"])
+
+    def _consume_from_worker(self, gid: int | None) -> None:
+        """Worker threads can't use `self.conn` (sqlite connections are per thread)."""
+        if not gid:
+            return
+        conn = db_mod.connect(self.store.data_dir)
+        try:
+            generate_mod.consume(conn, gid)
+        finally:
+            conn.close()
 
     def current_options(self, cur: RowVM | None = None) -> list[dict[str, Any]]:
         cur = cur if cur is not None else self.current()
@@ -1458,10 +1800,18 @@ class App:
         return pending["options"] if pending else options_for(cur)
 
     def move_up(self) -> None:
+        if self.focus == "detail":
+            self.detail_off = max(self.detail_off - 1, 0)
+            return
+        self.detail_off = 0
         if self.visible_rows():
             self.sel = max(self.sel - 1, 0)
 
     def move_down(self) -> None:
+        if self.focus == "detail":
+            self.detail_off += 1
+            return
+        self.detail_off = 0
         rows = self.visible_rows()
         if rows:
             self.sel = min(self.sel + 1, len(rows) - 1)
@@ -1544,7 +1894,8 @@ class App:
         if engine_mod.enabled(self.cfg):
             pending = self.interpreted.get(cur.item.id)
             self._execute(cur.item.id, {"label": _opt_text(opt), "actions": opt["actions"]},
-                          _opt_text(opt), origin=pending["text"] if pending else "")
+                          _opt_text(opt), origin=pending["text"] if pending else "",
+                          gid=pending.get("gid") if pending else None)
             return
         raw = next((r for r in self.store.load(force=True).get("items", []) if r.get("id") == cur.item.id), None)
         if raw is None:
@@ -1595,12 +1946,13 @@ class App:
 
             def work() -> str:
                 reply = engine_mod.call(self.cfg, "suggest", {"item_id": item_id})
-                return (f"{item_id} {reply.get('message') or '新选项已就绪'}" if reply.get("ok")
+                return (f"● {item_id} {reply.get('message') or '新选项已就绪'}" if reply.get("ok")
                         else f"✗ {item_id} 生成失败：{reply.get('message')}")
 
             if self._in_background(item_id, "正在生成选项…", work):
-                self.mode = "decision"
+                self.mode = "list"
                 self.decision_sel = 0
+                self.message = f"{item_id} 正在生成选项，先处理别的，好了会提示"
             return
         if item_id in self.generating:
             self.message = f"{item_id} 正在生成选项…"
@@ -1671,17 +2023,22 @@ class App:
 
         def work() -> str:
             reply = engine_mod.call(self.cfg, "interpret", {"item_id": item_id, "text": text})
+            gid = reply.get("gid") if reply.get("ok") else None
             if self._interpret_gen.get(item_id) != gen:
+                self._consume_from_worker(gid)
                 return f"{item_id} 你已放弃「{text[:20]}」，迟到的结果已丢弃"
             opts = agent_options.normalize(reply.get("options") or []) if reply.get("ok") else []
             if not reply.get("ok") or not any(o.get("actions") for o in opts):
+                self._consume_from_worker(gid)
                 return f"✗ {item_id} 没能落成动作：{reply.get('message') or '换个说法再试'}"
-            self.interpreted[item_id] = {"text": text, "options": opts}
-            return f"{item_id} 已按你写的落成动作：看右边，回车执行，Esc 放弃"
+            if not gid:
+                self.interpreted[item_id] = {"text": text, "options": opts}
+            return f"★ {item_id} 已按你写的落成动作，待你确认：选中它回车查看"
 
+        # 不把人关在这一项里：回到列表接着处理别的，好了在状态行提示、行上标「待确认」
         if self._in_background(item_id, "正在把你写的落成动作…", work):
-            self.mode = "decision"
-            self.decision_sel = 0
+            self.mode = "list"
+            self.message = f"{item_id} 正在把你写的落成动作，先处理别的，好了会提示"
 
     def search(self, text: str = "") -> None:
         self.filter_text = text
@@ -1695,24 +2052,17 @@ class App:
 
 
 def draw_ticker(win, text: str, now: float | None = None) -> None:
+    """底部第一行：刚做了什么（✓/✗ 结果）或最近动静。v6 不再滚动、不再转圈——
+    状态变化要告知，但不用动画抢注意力。"""
     h, w = win.getmaxyx()
     if h <= 0 or w <= 0:
         return
     win.erase()
     if not text:
         return
-    lead = f"{anim.spinner(now)} 动态  "
-    full = f"{lead}{text}"
-    full_w = layout.display_width(full)
-    body_attr = theme.THEME.attr(dim=True)
-    if full_w <= w:
-        widgets.addstr(win, 0, 0, lead, theme.THEME.attr("accent", bold=True))
-        widgets.addstr(win, 0, layout.display_width(lead), text, body_attr)
-        return
-    offset = anim.ticker_offset(full_w, w, now)
-    # Scrolled: the accent lead may be partly or wholly off the left edge, so
-    # the whole visible slice takes one attribute rather than being split.
-    widgets.addstr(win, 0, 0, layout.slice_columns(full, offset, w), body_attr)
+    result = text[:1] in ("✓", "✗", "★", "●", "↻")
+    attr = curses.A_BOLD if text.startswith("✗") else (0 if result else theme.THEME.attr(dim=True))
+    widgets.addstr(win, 0, 1, layout.truncate(text if result else f"最近  {text}", max(w - 2, 0)), attr)
 
 
 def draw_keybar(win, context: str) -> None:
@@ -1721,22 +2071,56 @@ def draw_keybar(win, context: str) -> None:
         return
     win.erase()
     x = 0
-    key_attr = theme.THEME.attr("accent", reverse=True)
+    key_attr = curses.A_BOLD
     label_attr = theme.THEME.attr(dim=True)
     for text, is_key in keys.keybar_segments(context, w):
         widgets.addstr(win, 0, x, text, key_attr if is_key else label_attr)
         x += layout.display_width(text)
 
 
-def draw_help(win) -> None:
+_HELP_GROUPS = (
+    ("常用", ("open_decision", "confirm_option", "choose_option", "freeform", "reply", "close_item")),
+    ("改状态", ("mark_done", "mark_waiting", "snooze", "restore", "toggle_archive")),
+    ("编辑", ("set_next", "set_priority", "set_due", "add_item", "open_links", "generate_options",
+              "discard_decision")),
+    ("查看与导航", ("next_tab", "search", "toggle_expand", "refresh", "help", "back", "quit")),
+)
+
+
+def help_text(stats: HeaderStats | None = None) -> list[str]:
+    """`?` 帮助：常用在前、按用途分组，附例子；大小写通用；最后是关于信息。"""
+    by_handler: dict[str, keys.KeyBinding] = {}
+    for b in keys.KEYS:
+        by_handler.setdefault(b.handler, b)
+    lines = ["dbox 帮助    字母键大小写通用（D 和 d 一样）    Esc 或 ? 返回", ""]
+    for title, handlers in _HELP_GROUPS:
+        lines.append(title)
+        for h in handlers:
+            b = by_handler.get(h)
+            if b is not None:
+                lines.append(f"  {b.keys:<6}{b.label}")
+        lines.append("")
+    lines += ["例子",
+              "  回车 → 2 → 回车      打开决策面板，选第 2 个动作并执行",
+              "  i 先回 Alice 说周五给  自己写一句决定，agent 落成动作后在「轮到我」里待确认",
+              "  s 2                  暂缓到明天 9 点（1=2 小时后 3=三天后 4=下周一）",
+              "  l j j h              焦点移到右边详情往下滚，再回列表",
+              "  其他：j/k ↑↓ 移动，PgUp/PgDn 翻页，Home/End 首尾，[ ] 切分类", ""]
+    if stats is not None:
+        lines += ["关于"] + [f"  {x}" for x in about_lines(stats)]
+    return lines
+
+
+def draw_help(win, stats: HeaderStats | None = None) -> None:
     h, w = win.getmaxyx()
     if h <= 0 or w <= 0:
         return
     win.erase()
-    for i, line in enumerate(keys.help_lines()):
-        if i >= h:
+    for i, line in enumerate(help_text(stats)):
+        if i + 1 >= h:
             break
-        widgets.addstr(win, i, 0, layout.truncate(line, w))
+        bold = line and not line.startswith(" ")
+        widgets.addstr(win, i + 1, 2, layout.truncate(line, max(w - 4, 0)), curses.A_BOLD if bold else 0)
 
 
 def _decode_key(ch: int) -> str:
@@ -1752,6 +2136,10 @@ def _decode_key(ch: int) -> str:
         return "KEY_DOWN"
     if ch == curses.KEY_NPAGE:
         return "KEY_NPAGE"
+    named = {curses.KEY_PPAGE: "KEY_PPAGE", curses.KEY_HOME: "KEY_HOME", curses.KEY_END: "KEY_END",
+             curses.KEY_LEFT: "KEY_LEFT", curses.KEY_RIGHT: "KEY_RIGHT", curses.KEY_BTAB: "KEY_BTAB"}
+    if ch in named:
+        return named[ch]
     if 0 <= ch < 256:
         return chr(ch)
     return ""
@@ -1779,6 +2167,20 @@ def _prompt(stdscr, label: str, restore_timeout: int = -1) -> str:
         stdscr.timeout(restore_timeout)
     return raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else str(raw)
 
+
+# Handlers that read one line first; the label is shown on the bottom row.
+PROMPTS: dict[str, str] = {
+    "search": "搜索：",
+    "freeform": "你的决定（回车交给 agent 落成动作）：",
+    "reply": "回复（回车后先给你看，再回车才发出）：",
+    "snooze": "暂缓到（1=2小时后 2=明天9点 3=3天后 4=下周一9点，或写 12-05 / 明天 10:00）：",
+    "mark_done": "完成：补一句备注（可空，直接回车）：",
+    "mark_waiting": "等对方：补一句备注（可空，直接回车）：",
+    "set_next": "下一步：",
+    "set_priority": "优先级（P0 / P1 / P2）：",
+    "set_due": "截止日（12-05 / 2026-12-05）：",
+    "add_item": "新事项标题：",
+}
 
 # Even a static (DBOX_NO_ANIM=1) loop wakes this often to notice data another
 # process wrote — the hourly refresh, a finished agent run, the Lark bot.
@@ -1853,11 +2255,12 @@ def run(stdscr, store: Store, conn, cfg: dict[str, Any] | None = None) -> None:
             continue
         if handler == "choose_option":
             app.choose_option(int(key) - 1)
-        elif handler == "search":
-            app.search(_prompt(stdscr, "搜索：", timeout))
-        elif handler == "freeform":
-            app.freeform(_prompt(stdscr, "你的决定（回车交给 agent 落成动作）：", timeout))
-        elif handler == "snooze":
-            app.snooze(_prompt(stdscr, "暂缓到（如 明天 10:00 / 周五 / 3d）：", timeout))
+        elif handler in PROMPTS:
+            cur = app.current()
+            if cur is None and handler not in ("search", "add_item"):
+                continue
+            label = PROMPTS[handler] if cur is None or handler in ("search", "add_item") \
+                else f"{cur.item.id} {PROMPTS[handler]}"
+            getattr(app, handler)(_prompt(stdscr, label, timeout))
         else:
             getattr(app, handler)()

@@ -140,32 +140,6 @@ def test_snooze_asks_for_a_time_and_passes_it_through(tmp_path, monkeypatch, eng
     assert call["payload"]["option"]["actions"] == [{"type": "snooze", "text": "明天 10:00"}]
 
 
-def test_typed_decision_becomes_options_then_enter_executes_them(tmp_path, monkeypatch, engine):
-    app, _ = _app(tmp_path, monkeypatch, engine["cfg"],
-                  [{"title": "原来的选项", "actions": [{"type": "note", "text": "旧"}]}])
-    app.freeform("先记一笔，明天再说")
-    assert app.mode == "decision"
-    _settle(app)
-    opts = app.current_options()
-    assert [o["title"] for o in opts] == ["按你说的先记一笔"]
-    app.confirm_option()
-    _settle(app)
-    execute = engine["calls"]()[-1]
-    assert execute["verb"] == "execute"
-    assert execute["payload"]["origin"] == "先记一笔，明天再说"
-    assert execute["payload"]["option"]["actions"] == [{"type": "note", "text": "先记一笔，明天再说"}]
-    assert "D01" not in app.interpreted
-
-
-def test_esc_discards_typed_decision(tmp_path, monkeypatch, engine):
-    app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [{"title": "原来的选项", "actions": [{"type": "note"}]}])
-    app.freeform("算了")
-    _settle(app)
-    assert app.current_options()[0]["title"] == "按你说的先记一笔"
-    app.back()
-    assert app.current_options()[0]["title"] == "原来的选项"
-
-
 def test_freeform_without_engine_says_so_instead_of_pretending(tmp_path, monkeypatch):
     app, _ = _app(tmp_path, monkeypatch, {}, [])
     app.freeform("记一笔")
@@ -202,10 +176,18 @@ def test_opening_a_report_clears_new_report(tmp_path, monkeypatch):
     assert app.rows[0].tag == ""
 
 
-def test_new_list_keys_are_bound():
-    assert keys.handler_for("list", "i") == "freeform"
-    assert keys.handler_for("list", "t") == "restore"
-    assert keys.handler_for("list", "r") == "refresh"
+def test_keys_follow_the_legacy_tui_and_ignore_case():
+    legacy = {"i": "freeform", "r": "reply", "d": "mark_done", "w": "mark_waiting", "s": "snooze",
+              "t": "restore", "m": "set_next", "p": "set_priority", "e": "set_due", "x": "toggle_archive",
+              "o": "open_links", "a": "add_item", "g": "generate_options", "v": "toggle_expand",
+              "u": "refresh", "/": "search", "?": "help", "q": "quit", "j": "move_down", "k": "move_up",
+              "h": "focus_list", "l": "focus_detail", "]": "next_tab", "[": "prev_tab", "\n": "open_decision"}
+    for key, handler in legacy.items():
+        assert keys.handler_for("list", key) == handler, key
+        assert keys.handler_for("list", key.upper()) == handler, key.upper()   # 大小写同一个动作
+    assert keys.handler_for("list", "n") is None and keys.handler_for("list", "N") is None
+    bar = keys.keybar("list", 400)
+    assert not any(c.isupper() for c in bar if c.isascii() and c.isalpha() and c not in "Tab")
 
 
 def test_long_report_scrolls_instead_of_being_cut(tmp_path, monkeypatch):
@@ -281,25 +263,6 @@ def test_item_leaving_the_tab_closes_the_decision_panel_instead_of_switching(tmp
     assert app.mode == "list" and "D01 刚被别处改动" in app.message
 
 
-def test_abandoned_typed_decision_does_not_come_back_late(tmp_path, monkeypatch, engine):
-    app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [{"title": "原来的选项", "actions": [{"type": "note"}]}])
-    real_call = engine_mod.call
-    gate = __import__("threading").Event()
-
-    def slow_call(cfg, verb, payload, **kw):
-        gate.wait(5)
-        return real_call(cfg, verb, payload, **kw)
-
-    monkeypatch.setattr(engine_mod, "call", slow_call)
-    app.freeform("说错了")
-    app.back()                                     # Esc while the engine is still thinking
-    gate.set()
-    _settle(app)
-    assert "D01" not in app.interpreted
-    assert app.current_options()[0]["title"] == "原来的选项"
-    assert "迟到的结果已丢弃" in app.message
-
-
 def test_second_i_while_first_is_running_does_not_drop_the_first(tmp_path, monkeypatch, engine):
     app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [{"title": "原来的选项", "actions": [{"type": "note"}]}])
     real_call = engine_mod.call
@@ -339,3 +302,121 @@ def test_g_while_typed_decision_is_running_does_not_drop_it(tmp_path, monkeypatc
     gate.set()
     _settle(app)
     assert app.interpreted["D01"]["text"] == "写的决定"
+
+
+def test_typed_decision_frees_the_user_then_waits_for_confirmation(tmp_path, monkeypatch, engine):
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"],
+                  [{"title": "原来的选项", "actions": [{"type": "note", "text": "旧"}]}])
+    app.open_decision()
+    app.freeform("先记一笔，明天再说")
+    assert app.mode == "list"                   # 12-02：落成期间可以去处理别的事
+    assert "D01" in app.busy
+    _settle(app)
+    assert app.rows[0].tag == "pending_confirm" and "待你确认" in app.message
+    app.open_decision()
+    assert [o["title"] for o in app.current_options()] == ["按你说的先记一笔"]
+    app.confirm_option()
+    _settle(app)
+    execute = engine["calls"]()[-1]
+    assert execute["verb"] == "execute" and execute["payload"]["origin"] == "先记一笔，明天再说"
+    assert execute["payload"]["option"]["actions"] == [{"type": "note", "text": "先记一笔，明天再说"}]
+    assert "D01" not in app.interpreted
+
+
+def _pending_row(app, text="查一下再说"):
+    opts = [{"label": "按你写的查一下", "actions": [{"type": "run", "text": text}]}]
+    cur = app.conn.execute(
+        "INSERT INTO generations (item_id, basis_hash, kind, instruction, options_json, created_at) "
+        "VALUES ('D01', 'h', 'interpret', ?, ?, '2026-12-02 15:00')", (text, json.dumps(opts, ensure_ascii=False)))
+    app.conn.commit()
+    return cur.lastrowid
+
+
+def test_pending_typed_decision_survives_restart_and_esc_keeps_it(tmp_path, monkeypatch, engine):
+    app, store = _app(tmp_path, monkeypatch, engine["cfg"], [{"title": "原来的选项", "actions": [{"type": "note"}]}])
+    gid = _pending_row(app)
+    app.reload()                                # e.g. a fresh `dbox-next`, or the legacy TUI wrote it
+    assert app.rows[0].tag == "pending_confirm" and app.stats.pending == 1
+    app.open_decision()
+    assert app.current_options()[0]["title"] == "按你写的查一下"
+    app.back()                                  # Esc only leaves the panel
+    assert app.current_options()[0]["title"] == "按你写的查一下"
+    app.open_decision()
+    app.confirm_option()
+    _settle(app)
+    assert engine["calls"]()[-1]["payload"]["origin"] == "查一下再说"
+    assert app.conn.execute("SELECT consumed FROM generations WHERE id=?", (gid,)).fetchone()[0] == 1
+
+
+def test_c_discards_the_typed_decision(tmp_path, monkeypatch, engine):
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [{"title": "原来的选项", "actions": [{"type": "note"}]}])
+    gid = _pending_row(app)
+    app.reload()
+    app.open_decision()
+    app.discard_decision()
+    assert app.current_options()[0]["title"] == "原来的选项"
+    assert app.conn.execute("SELECT consumed FROM generations WHERE id=?", (gid,)).fetchone()[0] == 1
+    assert engine["calls"]() == []
+    assert keys.handler_for("decision", "c") == "discard_decision"
+    assert keys.handler_for("decision", "\x1b") == "back"
+
+
+def test_busy_row_shows_a_spinner_tag(tmp_path, monkeypatch):
+    app, _ = _app(tmp_path, monkeypatch, {})
+
+    class Win:
+        rows = {}
+        def getmaxyx(self): return (20, 80)
+        def erase(self): pass
+    captured = []
+    monkeypatch.setattr(app_mod.widgets, "draw_panel", lambda *a, **k: None)
+    monkeypatch.setattr(app_mod.widgets, "inner_rect", lambda win: (1, 1, 18, 78))
+    monkeypatch.setattr(app_mod.widgets, "addstr", lambda *a, **k: None)
+    monkeypatch.setattr(app_mod.widgets, "list_row", lambda win, y, x, w, left, tag="", **k: captured.append(tag))
+    app_mod.draw_list(Win(), app.rows, 0, "轮到我", 0.0, {"D01": "正在执行…"})
+    assert captured and "处理中" in captured[0]
+
+
+def test_detail_shows_report_conclusion_and_how_to_open_it(tmp_path, monkeypatch):
+    app, _ = _app(tmp_path, monkeypatch, {})
+    rid = db_mod.start_run(app.conn, "D01", "查一下", started_at="2026-12-02 10:00")
+    db_mod.finish_run(app.conn, rid, result_status="ok", finished_at="2026-12-02 10:05",
+                      report_json=json.dumps({"summary": "已核实：数字对得上。建议今天放行",
+                                              "findings": ["a", "b"]}, ensure_ascii=False))
+    app.reload()
+    text = "\n".join(t for t, _ in app_mod._detail_lines(app.rows[0], app.conn, 80, 0.0, None))
+    assert "● 新报告 · 结论" in text and "已核实：数字对得上" in text
+    assert "回车进决策面板看完整报告（发现 2 条）" in text
+    full = "\n".join(t for t, _ in app_mod._detail_lines(app.rows[0], app.conn, 80, 0.0, None, full_report=True))
+    assert "发现" in full and "· a" in full or "a" in full
+    app.open_decision()                         # 报告在决策面板里看，打开即算看过
+    app.reload()
+    assert app.rows[0].tag != "new_report"
+
+
+def _waiting_item(history_by="kan", last_who="小王", last_time="2026-12-02 15:00", kan_at="2026-12-02 14:00"):
+    return {"id": "D02", "title": "等小王回", "status": "waiting", "watch": [], "history":
+            [{"at": kan_at, "by": history_by, "note": "轮到我 → 等对方"}],
+            "watch_state": {"lark_chat:x": {"kind": "lark", "recent": [
+                {"time": "2026-12-02 13:00", "who": "Kan", "kan": True, "text": "麻烦看下"},
+                {"time": last_time, "who": last_who, "kan": last_who == "Kan", "text": "好了"}]}}}
+
+
+@pytest.mark.parametrize("item, back", [
+    (_waiting_item(), True),                                         # 对方 15:00 回了，你 14:00 之后没动
+    (_waiting_item(kan_at="2026-12-02 15:30"), False),               # 你 15:30 已经处理过
+    (_waiting_item(last_who="Kan"), False),                          # 最后一条是你自己发的
+    (_waiting_item(history_by="agent", kan_at="2026-12-02 15:30"), True),  # agent 动过不算你动过
+])
+def test_reply_from_the_other_side_brings_a_waiting_item_back(tmp_path, monkeypatch, item, back):
+    app, store = _app(tmp_path, monkeypatch, {})
+    data = store.load(force=True)
+    data["items"].append(item)
+    store.save(data)
+    app.reload()
+    todo = [r.item.id for r in app_mod.rows_for_tab(app.rows, "todo")]
+    waiting = [r.item.id for r in app_mod.rows_for_tab(app.rows, "waiting")]
+    assert ("D02" in todo) is back and ("D02" in waiting) is (not back)
+    row = next(r for r in app.rows if r.item.id == "D02")
+    assert "等你回" not in row.tag_label
+    assert row.tag_label.endswith("对方回了" if back else "等对方")
