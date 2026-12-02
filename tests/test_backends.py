@@ -24,11 +24,11 @@ def test_pool_picks_the_backend():
 def test_codex_runs_in_yolo_mode_by_default(tmp_path):
     for argv in (backends.think_argv(_cfg(), "gpt", "gpt-test", tmp_path / "a"),
                  backends.run_argv(_cfg(), "gpt", "gpt-test", tmp_path / "a")):
-        assert argv[:4] == [FAKE_CODEX, "exec", "-m", "gpt-test"]
-        assert "--yolo" in argv and "-s" not in argv
+        assert argv[:5] == [FAKE_CODEX, "exec", "--ignore-user-config", "-m", "gpt-test"]
+        assert "--dangerously-bypass-approvals-and-sandbox" in argv and "-s" not in argv
         assert argv[-1] == "-" and argv[argv.index("-o") + 1] == str(tmp_path / "a")
     sandboxed = backends.run_argv(_cfg(sandbox="read-only"), "gpt", "m", tmp_path / "a")
-    assert "--yolo" not in sandboxed and sandboxed[sandboxed.index("-s") + 1] == "read-only"
+    assert "--dangerously-bypass-approvals-and-sandbox" not in sandboxed and sandboxed[sandboxed.index("-s") + 1] == "read-only"
 
 
 def test_claude_backend_is_unchanged(tmp_path):
@@ -45,7 +45,7 @@ def test_think_through_codex_reads_the_answer_file_not_the_transcript(tmp_path, 
     assert result["status"] == "ok", result
     assert result["options"][0]["title"] == "回复对方差异明细"
     call = json.loads(log.read_text().splitlines()[-1])
-    assert "--yolo" in call["argv"]
+    assert "--dangerously-bypass-approvals-and-sandbox" in call["argv"]
     assert "JSON" in call["prompt_head"] or call["prompt_head"]      # system prompt is on stdin
 
 
@@ -77,3 +77,33 @@ def test_claude_agent_runs_bypass_permissions_by_default(tmp_path):
     assert argv == ["claude", "--print", "--model", "m", "--permission-mode", "bypassPermissions"]
     argv = backends.run_argv({"claude": {"cli": "claude", "permission_mode": "acceptEdits"}}, "claude", "m", tmp_path / "a")
     assert argv[-1] == "acceptEdits"
+
+
+def test_codex_extra_args_and_opting_out_of_isolation(tmp_path):
+    cfg = _cfg(args=["-c", 'model_provider="corp"'], ignore_user_config=False)
+    argv = backends.run_argv(cfg, "gpt", "m", tmp_path / "a")
+    assert argv[:4] == [FAKE_CODEX, "exec", "-c", 'model_provider="corp"'] and "--ignore-user-config" not in argv
+
+
+def test_a_model_at_capacity_falls_back_to_the_next_one(tmp_path):
+    from dbox.agents import runner
+    from dbox.agents.pool import PoolManager
+    script = tmp_path / "flaky"
+    script.write_text('#!/bin/sh\nif [ "$1" = "busy-model" ]; then echo "ERROR: Selected model is at capacity." >&2; exit 1; fi\necho ok-from-$1\n')
+    script.chmod(0o755)
+    pm = PoolManager({"models": {"gpt": {"order": ["busy-model", "good-model"]}}})
+    res = runner.run_with_pool(lambda m: [str(script), m], pool_manager=pm, pool_name="gpt",
+                               run_id="t1", data_dir=tmp_path)
+    assert res["status"] == "ok" and res["model"] == "good-model" and "ok-from-good-model" in res["stdout"]
+
+
+def test_a_real_failure_is_not_retried_on_another_model(tmp_path):
+    from dbox.agents import runner
+    from dbox.agents.pool import PoolManager
+    script = tmp_path / "broken"
+    script.write_text('#!/bin/sh\necho "syntax error in your prompt" >&2\nexit 1\n')
+    script.chmod(0o755)
+    pm = PoolManager({"models": {"gpt": {"order": ["a", "b"]}}})
+    res = runner.run_with_pool(lambda m: [str(script), m], pool_manager=pm, pool_name="gpt",
+                               run_id="t2", data_dir=tmp_path)
+    assert res["status"] != "ok" and res["model"] == "a"

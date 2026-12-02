@@ -43,8 +43,13 @@ dbox init --json [--lang en] [--github-user NAME] [--jira-url https://example.at
 `"ok": true`. If `"ok": false`, read `checks[].hint` for each failed required check, fix it, and
 rerun with `--force`.
 
-The agent runs unattended: Claude with `--permission-mode bypassPermissions`, Codex with `--yolo`.
-Mention this to the human in one sentence.
+The agent runs unattended: Claude with `--permission-mode bypassPermissions`, Codex with
+`--dangerously-bypass-approvals-and-sandbox` (`--yolo`). Mention this to the human in one sentence.
+
+Codex runs with `--ignore-user-config` (personal hooks and MCP servers can wait for a human and hang
+an unattended run). If their `~/.codex/config.toml` sets a custom `model_provider` (a company
+gateway), copy that provider into `[codex] args` as `-c` overrides — see `docs/config.md` — then
+verify with a real call: `dbox add "test" --next "count the lines of /etc/hosts"` and `dbox run <id>`.
 
 ## 4. Connect message sources
 

@@ -42,18 +42,34 @@ def _codex_cli(config: dict[str, Any]) -> str:
     return str((config.get("codex") or {}).get("cli") or "codex")
 
 
+def _codex_base(config: dict[str, Any]) -> list[str]:
+    """`codex exec` plus isolation and the user's extra args.
+
+    `codex.ignore_user_config` (default true) adds `--ignore-user-config`: an
+    unattended run must not load personal hooks or MCP servers that wait for a
+    human (12-02: a terminal app's permission hook hung every tool call). Login
+    lives in auth.json, which is still read. Anyone on a custom provider puts
+    it back through `codex.args` (e.g. `-c model_provider="..."`)."""
+    codex_cfg = config.get("codex") or {}
+    argv = [_codex_cli(config), "exec"]
+    if codex_cfg.get("ignore_user_config", True):
+        argv.append("--ignore-user-config")
+    return argv + [str(a) for a in (codex_cfg.get("args") or [])]
+
+
 def _codex_mode(config: dict[str, Any]) -> list[str]:
     """`codex.sandbox`: "yolo" (default, Kan 12-02: no sandbox, no approval
-    prompts — `--yolo` = `--dangerously-bypass-approvals-and-sandbox`), or a
+    prompts — `--dangerously-bypass-approvals-and-sandbox`, a.k.a. `--yolo`), or a
     sandbox name (read-only / workspace-write / danger-full-access)."""
     mode = str((config.get("codex") or {}).get("sandbox") or "yolo")
-    return ["--yolo"] if mode == "yolo" else ["-s", mode]
+    # `--yolo` is only an alias in newer Codex releases; the long flag works in all of them
+    return ["--dangerously-bypass-approvals-and-sandbox"] if mode == "yolo" else ["-s", mode]
 
 
 def think_argv(config: dict[str, Any], pool_name: str, model: str, out_path: Path) -> list[str]:
     """Option generation: answer in JSON."""
     if backend_for(pool_name) == "codex":
-        return [_codex_cli(config), "exec", *_model_flag("-m", model), *_codex_mode(config), "--skip-git-repo-check",
+        return [*_codex_base(config), *_model_flag("-m", model), *_codex_mode(config), "--skip-git-repo-check",
                 "--ephemeral", "-o", str(out_path), "-"]
     cli = str((config.get("claude") or {}).get("cli") or "claude")
     return [
@@ -77,7 +93,7 @@ def think_prompt(pool_name: str, prompt: str) -> str:
 def run_argv(config: dict[str, Any], pool_name: str, model: str, out_path: Path) -> list[str]:
     """An agent run (`dbox run`): may use tools (Codex: per `codex.sandbox`, default yolo)."""
     if backend_for(pool_name) == "codex":
-        return [_codex_cli(config), "exec", *_model_flag("-m", model), *_codex_mode(config), "--skip-git-repo-check",
+        return [*_codex_base(config), *_model_flag("-m", model), *_codex_mode(config), "--skip-git-repo-check",
                 "--ephemeral", "-o", str(out_path), "-"]
     claude_cfg = config.get("claude") or {}
     cli = str(claude_cfg.get("cli") or "claude")

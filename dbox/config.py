@@ -45,7 +45,10 @@ DEFAULTS: dict[str, Any] = {
     # (dbox/agents/backends.py). `sandbox`: "yolo" (default — no sandbox, no
     # approval prompts, `codex exec --yolo`) or read-only / workspace-write /
     # danger-full-access.
-    "codex": {"cli": "codex", "sandbox": "yolo"},
+    # `ignore_user_config` (default true) runs codex with --ignore-user-config so
+    # personal hooks / MCP servers that wait for a human can't hang an
+    # unattended run; `args` are extra arguments (e.g. a custom provider via -c).
+    "codex": {"cli": "codex", "sandbox": "yolo", "ignore_user_config": True, "args": []},
     # External execution engine (dbox/engine.py). When `cmd` is set, the TUI
     # hands every write it would otherwise do itself — executing an option,
     # close/done/waiting/snooze/restore, generating options, turning typed text

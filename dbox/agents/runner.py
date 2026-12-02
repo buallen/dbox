@@ -100,14 +100,33 @@ def run_with_pool(
     `argv_builder(model)`. If the pool (and, per `cross_pool_fallback`, its
     sibling) is fully cooled down, returns `status="pool_exhausted"` without
     spawning a subprocess — pools never silently substitute for each other."""
-    picked = pool_manager.pick(pool_name)
-    if picked.get("error") == "pool_exhausted":
-        _append_log(log_path(data_dir, run_id),
-                    {"event": "pool_exhausted", "run_id": run_id, "pool": pool_name, "at": time.time()})
-        return {"run_id": run_id, "status": "pool_exhausted", "model": None, "pool": pool_name}
+    result: dict[str, Any] | None = None
+    while True:
+        picked = pool_manager.pick(pool_name)
+        if picked.get("error") == "pool_exhausted":
+            _append_log(log_path(data_dir, run_id),
+                        {"event": "pool_exhausted", "run_id": run_id, "pool": pool_name, "at": time.time()})
+            if result is not None:
+                return result          # every model refused: report the last real failure
+            return {"run_id": run_id, "status": "pool_exhausted", "model": None, "pool": pool_name}
 
-    model = picked["model"]
-    argv = argv_builder(model)
-    result = run(argv, run_id=run_id, data_dir=data_dir, prompt=prompt, timeout=timeout, model=model)
-    result["pool"] = picked["pool"]
-    return result
+        model = picked["model"]
+        argv = argv_builder(model)
+        result = run(argv, run_id=run_id, data_dir=data_dir, prompt=prompt, timeout=timeout, model=model)
+        result["pool"] = picked["pool"]
+        if result.get("status") == "ok" or not is_capacity_error(result):
+            return result
+        # 满载/限流/额度：这个模型冷却，按池里的顺序换下一个（12-02：gpt-6.2-sol at capacity 直接判失败）
+        pool_manager.mark_cooldown(picked["pool"], model)
+        _append_log(log_path(data_dir, run_id),
+                    {"event": "model_cooldown", "run_id": run_id, "model": model, "at": time.time()})
+
+
+_CAPACITY_SIGNS = ("at capacity", "rate limit", "rate_limit", "too many requests", "429", "overloaded",
+                   "usage limit", "quota", "try a different model", "temporarily unavailable")
+
+
+def is_capacity_error(result: dict[str, Any]) -> bool:
+    """A failure that says "this model, not your request": worth trying the next model."""
+    text = str(result.get("stdout") or "").lower() + str(result.get("stderr") or "").lower()
+    return any(sign in text for sign in _CAPACITY_SIGNS)

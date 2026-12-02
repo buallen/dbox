@@ -32,6 +32,7 @@ def test_init_picks_claude_when_present_and_writes_a_valid_config(tmp_path):
     cfg = tomllib.loads((tmp_path / "cfg" / "dbox" / "config.toml").read_text())
     assert cfg["agent"]["pool"] == "claude" and cfg["models"]["claude"]["order"] == ["default"]
     assert cfg["github"]["user"] == "octo"
+    assert cfg["claude"]["cli"].endswith("/bin/claude")          # absolute: survives a bare launchd PATH
     assert os.path.isdir(report["data_dir"])
     assert report["ok"] is True and proc.returncode == 0          # lark-cli / gh missing is optional
 

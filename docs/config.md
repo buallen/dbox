@@ -86,8 +86,11 @@ GitHub PR watcher（`dbox/watchers/github_pr.py`）用的 CLI 配置。
 |---|---|---|
 | `codex.cli` | `"codex"` | Codex CLI 的可执行文件名/路径 |
 | `codex.sandbox` | `"yolo"` | `"yolo"`：不用沙箱、不弹审批（`codex exec --yolo`）；也可填 `read-only` / `workspace-write` / `danger-full-access` |
+| `codex.ignore_user_config` | `true` | 带 `--ignore-user-config` 运行：不加载你个人 Codex 配置里的钩子和 MCP——它们可能在后台等人点确认，把无人值守的执行卡死。登录信息在 `auth.json`，照常读取 |
+| `codex.args` | `[]` | 追加给 `codex exec` 的参数。用公司网关/自定义 provider 时在这里传，例如 `["-c", 'model_provider="corp"', "-c", 'model_providers.corp.base_url="http://..."']` |
 
 模型名写 `"default"` 表示用该命令行自己的默认模型（`dbox init` 的默认做法，不会写死过时的型号）。
+模型池里列多个模型时，前一个报满载/限流/额度用完会自动冷却、换下一个。
 
 ## `[engine]`
 

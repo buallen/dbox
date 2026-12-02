@@ -239,6 +239,10 @@ def cmd_init(args: argparse.Namespace) -> int:
     pool = "claude" if agent == "claude" else "gpt"
     models = args.model or ["default"]
     tables: dict[str, dict] = {"": {}, "agent": {"pool": pool}, f"models.{pool}": {"order": models}}
+    # Absolute path: launchd/systemd jobs often run with a PATH that lacks ~/.local/bin and friends.
+    found = shutil.which(agent)
+    if found:
+        tables[agent] = {"cli": found}
     if args.lang:
         tables[""]["lang"] = args.lang
     if args.github_user:
