@@ -1361,6 +1361,7 @@ class App:
         self._interpret_gen: dict[str, int] = {}
         self.report_scroll = 0
         self.hosted_since = ""       # 托管模式开始时间；空 = 没在托管
+        self._hosted_epoch = 0       # 每次按 b 加一；启动时的状态查询晚到就作废
         self.summary_lines: list[str] = []
         self.focus = "list"          # h/l：j/k 移动列表，还是滚动右边详情
         self.detail_off = 0
@@ -1933,10 +1934,13 @@ class App:
     # -- 托管模式（b）：打开后 agent 在你下班时自动处理能安全代办的事 --
 
     def _query_hosted(self) -> None:
+        epoch = self._hosted_epoch
         try:
             reply = engine_mod.call(self.cfg, "autopilot", {}, timeout=30)
         except Exception:  # noqa: BLE001 - 查不到就当没开，不影响使用
             return
+        if epoch != self._hosted_epoch:
+            return      # 查询期间用户已经按 b 切换过：以切换结果为准，不拿旧状态覆盖
         self.hosted_since = reply.get("since") or ("?" if reply.get("on") else "")
         self._dirty = True
 
@@ -1945,6 +1949,7 @@ class App:
             self.message = tr("托管模式需要配置执行引擎（[engine] cmd）", "hosted mode needs an execution engine ([engine] cmd)")
             return
         turn_on = not self.hosted_since
+        self._hosted_epoch += 1
 
         def work() -> str:
             reply = engine_mod.call(self.cfg, "autopilot", {"on": turn_on}, timeout=60)

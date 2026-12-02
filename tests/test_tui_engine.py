@@ -604,3 +604,19 @@ def test_ui_speaks_english_with_dbox_lang_en(tmp_path, monkeypatch):
     assert app_mod.kind_label("决定") == "decide"
     monkeypatch.setenv("DBOX_LANG", "zh")
     assert app_mod.kind_label("决定") == "决定"
+
+
+def test_late_startup_query_does_not_undo_a_toggle(tmp_path, monkeypatch, engine):
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [])
+    _settle(app)
+    real_call = engine_mod.call
+
+    def query_while_user_toggles(cfg, verb, payload, **kw):
+        if verb == "autopilot" and payload == {}:
+            app._hosted_epoch += 1            # 查询还没回来，用户已经按了 b
+            app.hosted_since = "2026-12-02 19:02"
+        return real_call(cfg, verb, payload, **kw)
+
+    monkeypatch.setattr(engine_mod, "call", query_while_user_toggles)
+    app._query_hosted()                       # 晚到的「未托管」不能覆盖切换结果
+    assert app.hosted_since == "2026-12-02 19:02"
