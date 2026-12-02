@@ -34,6 +34,7 @@ import curses
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dbox import config as config_mod
+from dbox.i18n import tr
 from dbox import db as db_mod
 from dbox import fontset as fontset_mod
 from dbox import paths as paths_mod
@@ -500,7 +501,7 @@ def _demo_item(
         "who": who, "due": due, "next": next_step, "context": context,
         "links": links or [], "watch": watch or [],
         "created": _stamp(now, minutes=minutes + 2880), "changed_at": changed,
-        "history": [{"at": _stamp(now, minutes=minutes + 2880), "by": "cli", "note": "新建"}],
+        "history": [{"at": _stamp(now, minutes=minutes + 2880), "by": "cli", "note": tr("新建", "created")}],
         "unread": unread,
     }
     if recent:
@@ -517,60 +518,60 @@ def _demo_item(
 def _demo_items(now: datetime) -> list[dict[str, Any]]:
     mk = lambda *a, **kw: _demo_item(*a, now=now, **kw)  # noqa: E731 - keeps the table below readable
     return [
-        mk("D01", "核对预发布环境与生产的数据是否一致", "执行", "P0", "todo", minutes=7,
-           who="Alice", next_step="跑一次校验脚本，确认两边数字对齐", unread=True,
-           context="上线前的最后一项检查", links=["https://github.com/example/app/pull/128"],
+        mk("D01", tr("核对预发布环境与生产的数据是否一致", "Check staging and production data match"), "执行", "P0", "todo", minutes=7,
+           who="Alice", next_step=tr("跑一次校验脚本，确认两边数字对齐", "run the check script once and confirm the numbers match"), unread=True,
+           context=tr("上线前的最后一项检查", "the last check before release"), links=["https://github.com/example/app/pull/128"],
            watch=[{"type": "gh_pr", "repo": "example/app", "number": 128}],
-           recent=[("Alice", "校验脚本我放在 scripts/ 下了，你跑一下就行", 41)]),
-        mk("D06", "回复客户关于数据导出格式的询问", "回复", "P0", "todo", minutes=22,
+           recent=[("Alice", tr("校验脚本我放在 scripts/ 下了，你跑一下就行", "the check script is under scripts/, just run it"), 41)]),
+        mk("D06", tr("回复客户关于数据导出格式的询问", "Reply to the customer about the export format"), "回复", "P0", "todo", minutes=22,
            who="Carol", unread=True, pending_confirm=True,
-           next_step="确认能不能按客户要的 CSV 字段顺序导出",
-           watch=[{"type": "mail_thread", "subject": "数据导出格式", "label": "客户邮件"}],
-           recent=[("Carol", "客户想确认导出的字段顺序能不能固定下来", 55)]),
-        mk("D03", "新服务默认日志等级定 info 还是 debug", "决定", "P1", "todo", minutes=48,
-           next_step="选一个写进配置模板", context="两种都能工作，差别在线上噪音和排查成本"),
-        mk("D07", "定时任务偶发超时", "执行", "P1", "todo", minutes=95,
-           next_step="确认是任务本身慢还是依赖的接口慢",
+           next_step=tr("确认能不能按客户要的 CSV 字段顺序导出", "confirm we can export in the CSV column order the customer wants"),
+           watch=[{"type": "mail_thread", "subject": tr("数据导出格式", "data export format"), "label": tr("客户邮件", "customer email")}],
+           recent=[("Carol", tr("客户想确认导出的字段顺序能不能固定下来", "the customer wants to know whether the export column order can be fixed"), 55)]),
+        mk("D03", tr("新服务默认日志等级定 info 还是 debug", "Default log level for the new service: info or debug"), "决定", "P1", "todo", minutes=48,
+           next_step=tr("选一个写进配置模板", "pick one for the config template"), context=tr("两种都能工作，差别在线上噪音和排查成本", "both work; the difference is log noise vs. debugging cost")),
+        mk("D07", tr("定时任务偶发超时", "Nightly job times out now and then"), "执行", "P1", "todo", minutes=95,
+           next_step=tr("确认是任务本身慢还是依赖的接口慢", "is the job slow, or the API it calls?"),
            watch=[{"type": "jira", "key": "OPS-312"}]),
-        mk("D05", "旧版本下线后的 24 小时监控", "跟进", "P1", "todo", minutes=43, unread=True,
-           next_step="看一眼错误率和调用量，没问题就关掉",
-           context="下线时间已在发布群同步过"),
-        mk("D10", "整理周会纪要并分发", "执行", "P2", "todo", minutes=12,
-           next_step="把纪要整理成 5 条结论发到群里",
-           watch=[{"type": "claude_session", "session": "demo-session", "label": "Claude 会话"}]),
-        mk("D12", "把排查结论同步回工单", "跟进", "P1", "todo", minutes=190,
-           next_step="把结论写进工单并转给值班同事",
+        mk("D05", tr("旧版本下线后的 24 小时监控", "Watch the 24h after the old version goes away"), "跟进", "P1", "todo", minutes=43, unread=True,
+           next_step=tr("看一眼错误率和调用量，没问题就关掉", "glance at error rate and call volume, then close"),
+           context=tr("下线时间已在发布群同步过", "the shutdown time was posted in the release chat")),
+        mk("D10", tr("整理周会纪要并分发", "Write up and share the weekly meeting notes"), "执行", "P2", "todo", minutes=12,
+           next_step=tr("把纪要整理成 5 条结论发到群里", "turn the notes into 5 conclusions and post them"),
+           watch=[{"type": "claude_session", "session": "demo-session", "label": tr("Claude 会话", "Claude session")}]),
+        mk("D12", tr("把排查结论同步回工单", "Put the investigation result back into the ticket"), "跟进", "P1", "todo", minutes=190,
+           next_step=tr("把结论写进工单并转给值班同事", "write the result into the ticket and hand it to the on-call"),
            watch=[{"type": "jira", "key": "OPS-298"}]),
-        mk("D04", "评审 API 兼容性变更", "评审", "P2", "todo", minutes=260, who="王五",
-           next_step="确认旧客户端还能正常调用",
+        mk("D04", tr("评审 API 兼容性变更", "Review an API compatibility change"), "评审", "P2", "todo", minutes=260, who=tr("王五", "Wang"),
+           next_step=tr("确认旧客户端还能正常调用", "make sure old clients can still call it"),
            links=["https://github.com/example/app/pull/204"],
            watch=[{"type": "gh_pr", "repo": "example/app", "number": 204}],
-           recent=[("王五", "改动不大，主要是把可选字段补齐了", 300)]),
-        mk("D14", "回复安全问卷里的三个问题", "回复", "P1", "todo", minutes=330, who="Erin",
-           next_step="补上数据保留期限那一题",
-           watch=[{"type": "mail_thread", "subject": "安全问卷", "label": "安全问卷"}]),
-        mk("D16", "周报模板要不要并进周会纪要", "决定", "P2", "todo", minutes=1500,
-           next_step="先问一圈大家现在怎么写"),
-        mk("D17", "补一个失败重试的单元测试", "执行", "P1", "todo", minutes=1700,
-           next_step="覆盖重试三次仍失败的分支",
+           recent=[(tr("王五", "Wang"), tr("改动不大，主要是把可选字段补齐了", "small change, mostly filling in optional fields"), 300)]),
+        mk("D14", tr("回复安全问卷里的三个问题", "Answer three questions on the security questionnaire"), "回复", "P1", "todo", minutes=330, who="Erin",
+           next_step=tr("补上数据保留期限那一题", "fill in the data-retention question"),
+           watch=[{"type": "mail_thread", "subject": tr("安全问卷", "security questionnaire"), "label": tr("安全问卷", "security questionnaire")}]),
+        mk("D16", tr("周报模板要不要并进周会纪要", "Fold the weekly report template into the meeting notes?"), "决定", "P2", "todo", minutes=1500,
+           next_step=tr("先问一圈大家现在怎么写", "ask around how everyone writes theirs now")),
+        mk("D17", tr("补一个失败重试的单元测试", "Add a unit test for retry-on-failure"), "执行", "P1", "todo", minutes=1700,
+           next_step=tr("覆盖重试三次仍失败的分支", "cover the branch that fails after three retries"),
            watch=[{"type": "gh_pr", "repo": "example/app", "number": 131}]),
-        mk("D18", "文档站点改版预览", "评审", "P2", "todo", minutes=2600, who="Dave",
-           next_step="看一遍导航结构"),
-        mk("D15", "确认告警阈值调整后的效果", "跟进", "P2", "todo", minutes=4100,
-           next_step="对比调整前后一周的告警条数"),
-        mk("D02", "确认下周发布的时间窗口", "回复", "P1", "waiting", minutes=65, who="Bob",
+        mk("D18", tr("文档站点改版预览", "Preview the docs site redesign"), "评审", "P2", "todo", minutes=2600, who="Dave",
+           next_step=tr("看一遍导航结构", "walk through the navigation")),
+        mk("D15", tr("确认告警阈值调整后的效果", "Check alerts after the threshold change"), "跟进", "P2", "todo", minutes=4100,
+           next_step=tr("对比调整前后一周的告警条数", "compare alert counts for the week before and after")),
+        mk("D02", tr("确认下周发布的时间窗口", "Confirm next week's release window"), "回复", "P1", "waiting", minutes=65, who="Bob",
            due=(now + timedelta(days=6)).strftime("%m-%d"),
-           watch=[{"type": "lark_thread", "thread": "demo-thread", "label": "发布群"}],
-           recent=[("Bob", "周四晚上这个窗口你们这边 OK 吗？", 65),
-                   ("Alice", "我这边没问题，等运维确认", 61)]),
-        mk("D09", "季度目标草稿等对方确认", "决定", "P1", "waiting", minutes=600, who="李雷",
-           watch=[{"type": "lark_chat", "chat": "demo-chat", "label": "产品群"}]),
-        mk("D11", "第三方依赖升级评估", "评审", "P2", "waiting", minutes=1440, who="Dave",
+           watch=[{"type": "lark_thread", "thread": "demo-thread", "label": tr("发布群", "release chat")}],
+           recent=[("Bob", tr("周四晚上这个窗口你们这边 OK 吗？", "Is Thursday evening OK on your side?"), 65),
+                   ("Alice", tr("我这边没问题，等运维确认", "Fine by me, waiting on ops"), 61)]),
+        mk("D09", tr("季度目标草稿等对方确认", "Quarterly goals draft, waiting on their sign-off"), "决定", "P1", "waiting", minutes=600, who=tr("李雷", "Lee"),
+           watch=[{"type": "lark_chat", "chat": "demo-chat", "label": tr("产品群", "product chat")}]),
+        mk("D11", tr("第三方依赖升级评估", "Assess a third-party dependency upgrade"), "评审", "P2", "waiting", minutes=1440, who="Dave",
            watch=[{"type": "gh_pr", "repo": "example/app", "number": 211}]),
-        mk("D08", "补上线清单里缺的回滚步骤", "执行", "P2", "snoozed", minutes=2880,
-           next_step="按上次演练的步骤补一段"),
-        mk("D13", "新同事的权限申请", "回复", "P2", "done", minutes=5760, who="小林",
-           watch=[{"type": "lark_task", "guid": "demo-task", "label": "权限申请"}]),
+        mk("D08", tr("补上线清单里缺的回滚步骤", "Add the missing rollback steps to the release checklist"), "执行", "P2", "snoozed", minutes=2880,
+           next_step=tr("按上次演练的步骤补一段", "add a section following the last drill")),
+        mk("D13", tr("新同事的权限申请", "A new teammate's access request"), "回复", "P2", "done", minutes=5760, who=tr("小林", "Lin"),
+           watch=[{"type": "lark_task", "guid": "demo-task", "label": tr("权限申请", "access request")}]),
     ]
 
 
@@ -578,53 +579,53 @@ def _demo_items(now: datetime) -> list[dict[str, Any]]:
 # the 推荐动作 section, the decision panel and the Lark card all show what a
 # real `dbox think` would have produced, without calling a model to render docs.
 _DEMO_GENERATIONS: dict[str, tuple[str, list[tuple[str, str, list[dict[str, Any]]]]]] = {
-    "D01": ("校验脚本跑完两项，第三项还在比对；差异集中在昨晚 22:00 之后的记录", [
-        ("把 3 条差异整理好发群里", "差异只有 3 条，说清楚就能继续推进",
-         [{"type": "reply", "text": "预发布比生产少 3 条昨晚 22:00 后的记录，明细见附件", "to": "Alice"}]),
-        ("重跑一次校验确认不是时间差", "抓取时间差也会造成同样的差异，先排掉",
-         [{"type": "run", "text": "重跑校验脚本并对比两次结果"}]),
-        ("标记等对方确认", "要对方先确认口径才能继续",
+    "D01": (tr("校验脚本跑完两项，第三项还在比对；差异集中在昨晚 22:00 之后的记录", "two of three checks done, the third still comparing; the diff is all after 22:00 last night"), [
+        (tr("把 3 条差异整理好发群里", "write up the 3 differences and post them"), tr("差异只有 3 条，说清楚就能继续推进", "only 3 differences; explaining them unblocks the rest"),
+         [{"type": "reply", "text": tr("预发布比生产少 3 条昨晚 22:00 后的记录，明细见附件", "staging has 3 fewer rows than production, all after 22:00 last night; details attached"), "to": "Alice"}]),
+        (tr("重跑一次校验确认不是时间差", "re-run the check to rule out timing"), tr("抓取时间差也会造成同样的差异，先排掉", "a capture-time gap would produce the same diff; rule it out first"),
+         [{"type": "run", "text": tr("重跑校验脚本并对比两次结果", "re-run the check script and compare both runs")}]),
+        (tr("标记等对方确认", "mark as waiting on their confirmation"), tr("要对方先确认口径才能继续", "they must agree on the definition before we continue"),
          [{"type": "status", "to": "waiting"}]),
     ]),
-    "D03": ("两种选择都能工作，差别只在线上噪音和排查成本", [
-        ("默认 info，debug 按需开", "线上噪音最小，排查时仍能临时打开",
-         [{"type": "note", "text": "默认 info，debug 由环境变量临时开启"}]),
-        ("预发布 debug，生产 info", "预发布保留细节，生产保持干净",
-         [{"type": "note", "text": "预发布 debug、生产 info"}]),
-        ("先统一 debug，两周后再收", "新服务头两周排查更重要",
+    "D03": (tr("两种选择都能工作，差别只在线上噪音和排查成本", "either works; the difference is log noise vs. debugging cost"), [
+        (tr("默认 info，debug 按需开", "default info, debug when needed"), tr("线上噪音最小，排查时仍能临时打开", "least noise in production, still switchable when debugging"),
+         [{"type": "note", "text": tr("默认 info，debug 由环境变量临时开启", "default info; debug via an environment variable when needed")}]),
+        (tr("预发布 debug，生产 info", "debug on staging, info on production"), tr("预发布保留细节，生产保持干净", "keep detail on staging, keep production clean"),
+         [{"type": "note", "text": tr("预发布 debug、生产 info", "debug on staging, info on production")}]),
+        (tr("先统一 debug，两周后再收", "debug everywhere for two weeks, then dial down"), tr("新服务头两周排查更重要", "debugging matters more in a new service's first weeks"),
          [{"type": "snooze", "text": "14d"}]),
     ]),
-    "D06": ("客户问的是导出字段顺序能否固定，现有实现按字段名排序", [
-        ("回复可以固定，下版本支持", "实现成本低，给个明确时间点最省事",
-         [{"type": "reply", "text": "可以固定字段顺序，下个版本会带上", "to": "Carol"}]),
-        ("先确认客户要的字段顺序", "顺序没说清楚，做完可能还要返工",
-         [{"type": "reply", "text": "方便发一份你们期望的字段顺序吗？", "to": "Carol"}]),
-        ("转给负责导出的同事", "这块不在我这边",
+    "D06": (tr("客户问的是导出字段顺序能否固定，现有实现按字段名排序", "the customer asks whether the export column order can be fixed; today it sorts by name"), [
+        (tr("回复可以固定，下版本支持", "reply: yes, fixed order in the next release"), tr("实现成本低，给个明确时间点最省事", "cheap to do; a clear date is simplest"),
+         [{"type": "reply", "text": tr("可以固定字段顺序，下个版本会带上", "Yes, the column order can be fixed; it ships in the next release"), "to": "Carol"}]),
+        (tr("先确认客户要的字段顺序", "first confirm the column order they want"), tr("顺序没说清楚，做完可能还要返工", "the order isn't specified; we might redo it"),
+         [{"type": "reply", "text": tr("方便发一份你们期望的字段顺序吗？", "Could you send the column order you expect?"), "to": "Carol"}]),
+        (tr("转给负责导出的同事", "hand it to whoever owns exports"), tr("这块不在我这边", "this isn't mine"),
          [{"type": "status", "to": "waiting"}]),
     ]),
-    "D07": ("最近 3 次超时都卡在同一个外部接口的调用上", [
-        ("把超时调到 10 分钟再跑一次", "先确认是慢还是卡死，代价最小",
-         [{"type": "run", "text": "超时调到 600s 重跑定时任务"}]),
-        ("先看日志确认卡在哪一步", "日志里已经有分步耗时",
-         [{"type": "note", "text": "先看分步耗时日志"}]),
-        ("暂缓到明天再看", "今天没有人能跟进这件事",
+    "D07": (tr("最近 3 次超时都卡在同一个外部接口的调用上", "the last 3 timeouts all hung on the same external API call"), [
+        (tr("把超时调到 10 分钟再跑一次", "raise the timeout to 10 minutes and run again"), tr("先确认是慢还是卡死，代价最小", "find out slow vs. stuck at the lowest cost"),
+         [{"type": "run", "text": tr("超时调到 600s 重跑定时任务", "re-run the nightly job with a 600s timeout")}]),
+        (tr("先看日志确认卡在哪一步", "read the logs to see which step hangs"), tr("日志里已经有分步耗时", "the logs already have per-step timings"),
+         [{"type": "note", "text": tr("先看分步耗时日志", "read the per-step timing logs first")}]),
+        (tr("暂缓到明天再看", "snooze until tomorrow"), tr("今天没有人能跟进这件事", "nobody can follow up today"),
          [{"type": "snooze", "text": "1d"}]),
     ]),
-    "D12": ("排查结论已经有了，只差写回工单并指派值班同事", [
-        ("把结论写进工单并转值班", "结论已经确定，直接落单",
-         [{"type": "next", "text": "写进工单并指派值班同事"}]),
-        ("先问一句值班是谁", "指派错人会来回转一圈",
-         [{"type": "note", "text": "确认本周值班"}]),
-        ("自己留着明天处理", "今天没时间写完整结论",
+    "D12": (tr("排查结论已经有了，只差写回工单并指派值班同事", "the conclusion is in; it only needs to go into the ticket and to the on-call"), [
+        (tr("把结论写进工单并转值班", "write it into the ticket and hand it to the on-call"), tr("结论已经确定，直接落单", "the conclusion is settled; just file it"),
+         [{"type": "next", "text": tr("写进工单并指派值班同事", "file it in the ticket and assign the on-call")}]),
+        (tr("先问一句值班是谁", "ask who is on call first"), tr("指派错人会来回转一圈", "assigning the wrong person bounces it around"),
+         [{"type": "note", "text": tr("确认本周值班", "confirm this week's on-call")}]),
+        (tr("自己留着明天处理", "keep it and do it tomorrow"), tr("今天没时间写完整结论", "no time today to write the full conclusion"),
          [{"type": "snooze", "text": "1d"}]),
     ]),
-    "D02": ("对方问的是周四晚上的窗口，运维还没回复", [
-        ("回复周四晚上可以", "两边时间都对得上",
-         [{"type": "reply", "text": "周四晚上我们这边可以", "to": "Bob"}]),
-        ("先等运维确认再回", "运维没点头，答了也可能改",
+    "D02": (tr("对方问的是周四晚上的窗口，运维还没回复", "they asked about Thursday evening; ops hasn't confirmed yet"), [
+        (tr("回复周四晚上可以", "reply that Thursday evening works"), tr("两边时间都对得上", "the times line up on both sides"),
+         [{"type": "reply", "text": tr("周四晚上我们这边可以", "Thursday evening works for us"), "to": "Bob"}]),
+        (tr("先等运维确认再回", "wait for ops before replying"), tr("运维没点头，答了也可能改", "ops hasn't agreed; an answer now may change"),
          [{"type": "status", "to": "waiting"}]),
-        ("提议改到周五", "周四还有另一个变更",
-         [{"type": "reply", "text": "周四晚上有别的变更，周五可以吗？", "to": "Bob"}]),
+        (tr("提议改到周五", "suggest Friday instead"), tr("周四还有另一个变更", "there's another change on Thursday"),
+         [{"type": "reply", "text": tr("周四晚上有别的变更，周五可以吗？", "There's another change Thursday evening; does Friday work?"), "to": "Bob"}]),
     ]),
 }
 
@@ -632,9 +633,9 @@ _DEMO_GENERATIONS: dict[str, tuple[str, list[tuple[str, str, list[dict[str, Any]
 # the 详情面板 renders as its ✓/⠹/○ step list.
 _DEMO_RUN_STEPS = (
     ("started", 134),
-    ("读取事项上下文与最近消息", 118),
-    ("对照预发布与生产的汇总数字", 74),
-    ("逐条核对差异明细", 29),
+    (tr("读取事项上下文与最近消息", "read the item context and recent messages"), 118),
+    (tr("对照预发布与生产的汇总数字", "compare staging and production totals"), 74),
+    (tr("逐条核对差异明细", "check the diff line by line"), 29),
 )
 
 # Interaction counts per hour for the last 10 hours, oldest first — the header's
@@ -651,33 +652,33 @@ def _seed_runs(conn, data_dir: Path, now: datetime) -> None:
     conn.execute(
         "INSERT INTO runs (item_id, instruction, status, started_at, finished_at, model, report_json, consumed) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
-        ("D01", "核对两边的汇总数字", db_mod.RUN_DONE, _stamp(now, hours=26),
-         _stamp(now, hours=26, minutes=-4), "model-a", "上一轮校验两边一致。"),
+        ("D01", tr("核对两边的汇总数字", "compare the totals on both sides"), db_mod.RUN_DONE, _stamp(now, hours=26),
+         _stamp(now, hours=26, minutes=-4), "model-a", tr("上一轮校验两边一致。", "last run: both sides matched.")),
     )
     conn.execute(
         "INSERT INTO runs (item_id, instruction, status, started_at, model) VALUES (?, ?, ?, ?, ?)",
-        ("D10", "整理周会纪要", db_mod.RUN_RUNNING, _stamp(now, seconds=48), "model-a"),
+        ("D10", tr("整理周会纪要", "write up the meeting notes"), db_mod.RUN_RUNNING, _stamp(now, seconds=48), "model-a"),
     )
     # Inserted last so it is the newest run in flight, i.e. the one the header
     # reports on: D01 is also the only item with a finished run behind it, so
     # this is the one whose progress bar can show a real estimate.
     cur = conn.execute(
         "INSERT INTO runs (item_id, instruction, status, started_at, model) VALUES (?, ?, ?, ?, ?)",
-        ("D01", "核对两边的汇总数字", db_mod.RUN_RUNNING, _stamp(now, seconds=134), "model-a"),
+        ("D01", tr("核对两边的汇总数字", "compare the totals on both sides"), db_mod.RUN_RUNNING, _stamp(now, seconds=134), "model-a"),
     )
     running_id = int(cur.lastrowid)
     conn.execute(
         "INSERT INTO runs (item_id, instruction, status, started_at, finished_at, model, report_json, consumed) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
-        ("D05", "确认下线后 24 小时监控无异常", db_mod.RUN_DONE, _stamp(now, minutes=47),
+        ("D05", tr("确认下线后 24 小时监控无异常", "confirm the 24h after shutdown are clean"), db_mod.RUN_DONE, _stamp(now, minutes=47),
          _stamp(now, minutes=43), "model-a",
-         "下线后 24 小时内错误率与调用量都在正常区间，没有新的告警，这项跟进可以关掉。"),
+         tr("下线后 24 小时内错误率与调用量都在正常区间，没有新的告警，这项跟进可以关掉。", "error rate and call volume stayed normal for 24h with no new alerts; this follow-up can be closed.")),
     )
     conn.execute(
         "INSERT INTO runs (item_id, instruction, status, started_at, finished_at, model, error) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ("D07", "复现定时任务超时", db_mod.RUN_FAILED, _stamp(now, minutes=99),
-         _stamp(now, minutes=95), "model-a", "超时被终止"),
+        ("D07", tr("复现定时任务超时", "reproduce the nightly job timeout"), db_mod.RUN_FAILED, _stamp(now, minutes=99),
+         _stamp(now, minutes=95), "model-a", tr("超时被终止", "killed after timeout")),
     )
     conn.commit()
 

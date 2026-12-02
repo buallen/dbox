@@ -592,3 +592,15 @@ def test_b_toggles_hosted_mode_and_shows_what_happened(tmp_path, monkeypatch, en
     app.back()
     assert app.mode == "list" and app.summary_lines == []
     assert keys.handler_for("list", "b") == "toggle_hosted" and keys.handler_for("list", "B") == "toggle_hosted"
+
+
+def test_ui_speaks_english_with_dbox_lang_en(tmp_path, monkeypatch):
+    monkeypatch.setenv("DBOX_LANG", "en")
+    from dbox.i18n import tr
+    assert tr("轮到我", "My turn") == "My turn"
+    stats = app_mod.HeaderStats(pending=2, last_refresh="09:00", clock="12-02 09:01")
+    (left, right), = app_mod.header_lines(stats, now=0.0)
+    assert left.startswith("agent idle") and "pending 2" in left and right.startswith("refreshed")
+    assert app_mod.kind_label("决定") == "decide"
+    monkeypatch.setenv("DBOX_LANG", "zh")
+    assert app_mod.kind_label("决定") == "决定"

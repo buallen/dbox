@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import layout
+from ..i18n import tr
 
 
 @dataclass(frozen=True)
@@ -27,32 +28,32 @@ class KeyBinding:
 # paging became PgDn/PgUp. New keys only take letters the legacy TUI left free:
 # `0` (close, the Lark card's 0) and `c` (drop a typed decision).
 KEYS: tuple[KeyBinding, ...] = (
-    KeyBinding("↵", "决策", "open_decision", ("list",)),
-    KeyBinding("↵", "执行", "confirm_option", ("decision",)),
-    KeyBinding("1-9", "选项", "choose_option", ("list", "decision")),
-    KeyBinding("i", "输入", "freeform", ("list", "decision")),
-    KeyBinding("r", "回复", "reply", ("list", "decision")),
-    KeyBinding("d", "完成", "mark_done", ("list",)),
-    KeyBinding("w", "等对方", "mark_waiting", ("list",)),
-    KeyBinding("s", "暂缓", "snooze", ("list",)),
-    KeyBinding("t", "轮到我", "restore", ("list",)),
-    KeyBinding("0", "关闭此项", "close_item", ("list", "decision")),
-    KeyBinding("c", "丢掉输入", "discard_decision", ("decision",)),
-    KeyBinding("m", "下一步", "set_next", ("list",)),
-    KeyBinding("p", "优先级", "set_priority", ("list",)),
-    KeyBinding("e", "截止", "set_due", ("list",)),
-    KeyBinding("x", "归档", "toggle_archive", ("list",)),
-    KeyBinding("o", "打开", "open_links", ("list",)),
-    KeyBinding("a", "新建", "add_item", ("list",)),
-    KeyBinding("g", "生成选项", "generate_options", ("list", "decision")),
-    KeyBinding("v", "展开", "toggle_expand", ("list",)),
-    KeyBinding("u", "刷新", "refresh", ("list", "decision", "report")),
-    KeyBinding("b", "托管", "toggle_hosted", ("list", "decision")),
-    KeyBinding("Tab", "分类", "next_tab", ("list",)),
-    KeyBinding("/", "搜索", "search", ("list",)),
-    KeyBinding("?", "帮助", "help", ("list", "decision", "report")),
-    KeyBinding("Esc", "返回", "back", ("decision", "report")),
-    KeyBinding("q", "退出", "quit", ("list", "decision", "report")),
+    KeyBinding("↵", tr("决策", "decide"), "open_decision", ("list",)),
+    KeyBinding("↵", tr("执行", "run"), "confirm_option", ("decision",)),
+    KeyBinding("1-9", tr("选项", "pick"), "choose_option", ("list", "decision")),
+    KeyBinding("i", tr("输入", "input"), "freeform", ("list", "decision")),
+    KeyBinding("r", tr("回复", "reply"), "reply", ("list", "decision")),
+    KeyBinding("d", tr("完成", "done"), "mark_done", ("list",)),
+    KeyBinding("w", tr("等对方", "waiting"), "mark_waiting", ("list",)),
+    KeyBinding("s", tr("暂缓", "snooze"), "snooze", ("list",)),
+    KeyBinding("t", tr("轮到我", "my turn"), "restore", ("list",)),
+    KeyBinding("0", tr("关闭此项", "close"), "close_item", ("list", "decision")),
+    KeyBinding("c", tr("丢掉输入", "drop input"), "discard_decision", ("decision",)),
+    KeyBinding("m", tr("下一步", "next step"), "set_next", ("list",)),
+    KeyBinding("p", tr("优先级", "priority"), "set_priority", ("list",)),
+    KeyBinding("e", tr("截止", "due"), "set_due", ("list",)),
+    KeyBinding("x", tr("归档", "archive"), "toggle_archive", ("list",)),
+    KeyBinding("o", tr("打开", "open"), "open_links", ("list",)),
+    KeyBinding("a", tr("新建", "new"), "add_item", ("list",)),
+    KeyBinding("g", tr("生成选项", "options"), "generate_options", ("list", "decision")),
+    KeyBinding("v", tr("展开", "expand"), "toggle_expand", ("list",)),
+    KeyBinding("u", tr("刷新", "refresh"), "refresh", ("list", "decision", "report")),
+    KeyBinding("b", tr("托管", "hosted"), "toggle_hosted", ("list", "decision")),
+    KeyBinding("Tab", tr("分类", "tab"), "next_tab", ("list",)),
+    KeyBinding("/", tr("搜索", "search"), "search", ("list",)),
+    KeyBinding("?", tr("帮助", "help"), "help", ("list", "decision", "report")),
+    KeyBinding("Esc", tr("返回", "back"), "back", ("decision", "report")),
+    KeyBinding("q", tr("退出", "quit"), "quit", ("list", "decision", "report")),
 )
 
 # What the bottom bar shows — the legacy footer's handful plus the daily

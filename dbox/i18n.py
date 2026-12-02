@@ -36,3 +36,10 @@ def t(key: str, lang: str | None = None, **kwargs) -> str:
         except (KeyError, IndexError):
             pass
     return text
+
+
+def tr(zh: str, en: str) -> str:
+    """Inline bilingual text for the TUI: the Chinese and English versions sit
+    side by side at the call site, so a wording change can't update one
+    language and forget the other. Language follows `DBOX_LANG` like `t()`."""
+    return en if current_lang() == "en" else zh

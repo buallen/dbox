@@ -10,8 +10,9 @@ from __future__ import annotations
 import os
 
 from . import anim, layout, theme, widgets
+from ..i18n import tr
 
-STEPS = ("数据", "数据库", "模型池", "跟踪点", "通知通道")
+STEPS = (tr("数据", "data"), tr("数据库", "database"), tr("模型池", "model pool"), tr("跟踪点", "watches"), tr("通知通道", "notify channel"))
 STEP_DURATION = 0.35
 
 LOGO = (
@@ -98,7 +99,7 @@ def _draw_full(win, h: int, w: int, elapsed: float, now: float | None) -> None:
 
     if elapsed >= total_duration() and h > bar_y + 2:
         caret = theme.glyph("caret") if anim.blink(now) else " "
-        prompt = layout.truncate(f"按任意键进入 {caret}", w)
+        prompt = layout.truncate(tr(f"按任意键进入 {caret}", f"press any key {caret}"), w)
         px = max((w - layout.display_width(prompt)) // 2, 0)
         widgets.addstr(win, bar_y + 2, px, prompt)
 
@@ -106,7 +107,7 @@ def _draw_full(win, h: int, w: int, elapsed: float, now: float | None) -> None:
 def _draw_compact(win, h: int, w: int, elapsed: float, now: float | None) -> None:
     done = int(min(elapsed, total_duration()) / STEP_DURATION)
     done = min(done, len(STEPS))
-    label = layout.truncate(f"{anim.spinner(now)} dbox 启动中 {done}/{len(STEPS)}", w)
+    label = layout.truncate(tr(f"{anim.spinner(now)} dbox 启动中 {done}/{len(STEPS)}", f"{anim.spinner(now)} dbox starting {done}/{len(STEPS)}"), w)
     widgets.addstr(win, max(h // 2 - 1, 0), max((w - layout.display_width(label)) // 2, 0), label)
     if h >= 2:
         ratio = min(elapsed / total_duration(), 1.0) if total_duration() else 1.0

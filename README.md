@@ -94,6 +94,8 @@ dbox                      # 进终端界面（等同 dbox tui）
 
 ![启动画面](docs/assets/splash.png)
 
+界面中英双语：默认中文，`DBOX_LANG=en` 时界面、命令行帮助和输出全部换成英文（事项内容本身保持原文）。
+
 环境变量：`DBOX_LANG=en` 切英文、`DBOX_THEME=color` 用彩色主题（默认 `mono` 黑白灰）、`DBOX_NO_ANIM=1`
 关动画、`DBOX_ASCII=1` 或 `TERM=dumb` 把所有字形退化成 ASCII、`NO_COLOR` 只保留粗体/暗淡。
 
@@ -240,6 +242,11 @@ MIT，见 [LICENSE](LICENSE)。
 
 ## English
 
+![dbox main view (anonymized demo data)](docs/assets/en/main.gif)
+
+The whole UI is bilingual: Chinese by default, English with `DBOX_LANG=en` (screens, help, CLI
+output; your items' own text stays as written).
+
 dbox is a terminal inbox (with an optional Lark bot) for the things that are waiting on *you*: a
 message to reply to, a decision to make, a PR to review, a finished agent run to confirm. An agent
 does the legwork and proposes up to 3 options you pick by number — only the genuinely risky actions
@@ -292,6 +299,8 @@ Other commands: `dbox list [--json]`, `dbox run <id>`, `dbox autopilot --once`,
 `dbox lark push|serve|status|preview`, `dbox doctor`. `--data <dir>` overrides the data directory.
 
 ### Daily use (keymap)
+
+![Decision panel](docs/assets/en/decision.png)
 
 `j`/`k` or arrows to move (past the last option they scroll the panel) · `↵` open the decision panel,
 run the selected option inside it · `1`–`9` pick an action · `i` type your own decision (it waits as
