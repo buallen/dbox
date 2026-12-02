@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+/tmp/
+*.png
+*.gif
+!docs/assets/*.png
+!docs/assets/*.gif
+config.local.toml

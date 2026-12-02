@@ -1,0 +1,103 @@
+from pathlib import Path
+
+from dbox import db
+
+
+def test_connect_creates_db_file(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path)
+    conn.close()
+    assert (tmp_path / "agent.db").exists()
+
+
+def test_connect_creates_all_tables(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path)
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"runs", "generations", "interaction_events", "lark_cards", "lark_pending"} <= tables
+
+
+def test_connect_is_idempotent(tmp_path: Path) -> None:
+    db.connect(tmp_path).close()
+    conn = db.connect(tmp_path)  # CREATE TABLE IF NOT EXISTS must not raise on re-run
+    conn.close()
+
+
+def test_runs_table_round_trip(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path)
+    conn.execute(
+        "INSERT INTO runs (item_id, instruction, status) VALUES (?, ?, ?)",
+        ("D01", "do the thing", db.RUN_RUNNING),
+    )
+    conn.commit()
+    row = conn.execute("SELECT item_id, status FROM runs").fetchone()
+    assert row["item_id"] == "D01"
+    assert row["status"] == db.RUN_RUNNING
+
+
+def test_start_run_is_visible_to_every_in_flight_reader(tmp_path: Path) -> None:
+    """The writer and the readers must share one vocabulary. Both readers are
+    checked through `start_run()` (never a literal status) because the split
+    this guards against was invisible for exactly as long as the tests wrote
+    `'running'` by hand while production wrote `'started'`."""
+    from dbox.lark import commands as lark_commands
+    from dbox.tui import app as app_mod
+
+    conn = db.connect(tmp_path)
+    run_id = db.start_run(conn, "D01", "跑一下", started_at="2026-12-02 09:00:00")
+
+    assert lark_commands.running_ids(conn) == {"D01"}
+    active = app_mod.active_run(conn)
+    assert active is not None and active.id == run_id
+    assert app_mod._tag_of(_item("D01"), active)[0] == "running"
+    conn.close()
+
+
+def test_finish_run_translates_each_runner_outcome_into_a_row_tag(tmp_path: Path) -> None:
+    """`dbox/agents/runner.py` reports ok/error/timeout/pool_exhausted; each has
+    to land on a status the TUI actually tags, with a readable 上次失败 reason
+    for the failures."""
+    from dbox.tui import app as app_mod
+
+    conn = db.connect(tmp_path)
+    expected = {"ok": "new_report", "error": "failed", "timeout": "failed",
+                "pool_exhausted": "failed", "something-new": "failed"}
+    for result_status, tag in expected.items():
+        run_id = db.start_run(conn, "D01", "跑一下", started_at="2026-12-02 09:00:00")
+        stored = db.finish_run(conn, run_id, result_status=result_status,
+                               finished_at="2026-12-02 09:01:00", model="m")
+        row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+        assert stored == row["status"]
+        run = app_mod._run_from_row(row)
+        assert app_mod._tag_of(_item("D01"), run)[0] == tag, result_status
+        assert bool(row["error"]) is (result_status != "ok"), result_status
+        assert stored not in db.RUN_IN_FLIGHT
+    conn.close()
+
+
+def _item(item_id: str):
+    from dbox.models import Item
+
+    return Item.from_dict({"id": item_id, "title": "x", "status": "todo"})
+
+
+def test_generations_table_round_trip(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path)
+    conn.execute(
+        "INSERT INTO generations (item_id, basis_hash, kind, options_json, created_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("D01", "abc123", "suggest", "[]", "2026-12-01 00:00"),
+    )
+    conn.commit()
+    row = conn.execute("SELECT kind, consumed FROM generations").fetchone()
+    assert row["kind"] == "suggest"
+    assert row["consumed"] == 0
+
+
+def test_lark_cards_primary_key_is_item_and_gid(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path)
+    conn.execute(
+        "INSERT INTO lark_cards (item_id, gid, message_id, sent_at) VALUES (?, ?, ?, ?)",
+        ("D01", 1, "om_1", "2026-12-01 00:00"),
+    )
+    conn.commit()
+    row = conn.execute("SELECT state FROM lark_cards WHERE item_id=? AND gid=?", ("D01", 1)).fetchone()
+    assert row["state"] == "open"
