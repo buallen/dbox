@@ -308,7 +308,7 @@ def latest(conn: sqlite3.Connection, item_id: str, *, kind: str = KIND) -> dict[
     card, the same `gid` means the reader has already seen these.
     """
     row = conn.execute(
-        "SELECT id, summary, situation, options_json FROM generations "
+        "SELECT id, summary, situation, options_json, created_at FROM generations "
         "WHERE item_id=? AND kind=? ORDER BY id DESC LIMIT 1",
         (item_id, kind),
     ).fetchone()
@@ -318,7 +318,8 @@ def latest(conn: sqlite3.Connection, item_id: str, *, kind: str = KIND) -> dict[
     if not options:
         return None
     return {"gid": int(row["id"]), "summary": row["summary"] or "",
-            "situation": row["situation"] or "", "options": options}
+            "situation": row["situation"] or "", "options": options,
+            "created_at": row["created_at"] or ""}
 
 
 #: Rows holding what the user typed (`i`) turned into actions, waiting for

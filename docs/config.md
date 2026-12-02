@@ -97,6 +97,8 @@ GitHub PR watcher（`dbox/watchers/github_pr.py`）用的 CLI 配置。
 | `suggest` | `{"item_id"}`，引擎把新选项写进 `agent.db` 的 `generations` | — |
 | `interpret` | `{"item_id", "text"}` | `options`：按这句话落成的选项，回车执行、Esc 放弃 |
 | `refresh` | `{}` 或 `{"item_id"}`，可以立刻返回、后台去跑 | — |
+| `add` | `{"title"}` | — |
+| `autopilot` | `{}` 查询；`{"on": true/false}` 打开/关闭托管 | `on`、`since`；关闭时带 `summary`（托管期间做了什么，逐行） |
 
 暂缓（`s`）时界面会先问时间，再以 `{"type": "snooze", "text": "<你写的>"}` 交给引擎，由引擎负责解析。
 引擎调用都在后台线程里跑，界面不会卡住；数据变了（另一个进程写了 `items.json` 或 agent 跑完），

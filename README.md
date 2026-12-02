@@ -9,11 +9,13 @@
 ## 特性
 
 - **一个收件箱**：Lark 会话 / Lark 话题 / Lark 任务 / Claude 会话 / Jira / GitHub PR / 邮件七种来源，刷新后统一成一个「轮到我」列表。
-- **终端界面**：只依赖标准库 `curses`。仪表头、分类标签、列表 + 详情双栏、内嵌决策面板、滚动动态行。最小 70×14，窄屏自动折成单列。
-- **agent 出选项**：每件事最多 3 个选项，第 1 项是推荐，每项带一行理由和置信度——选择靠按数字，不靠自己写。
-- **自治策略**：改状态、写备注这类内部记账自动做；发消息、`shell`、删除、第一次承诺日期/金额永远先问你。
-- **Lark 版（可选）**：把「需要你决定」的事推成卡片，手机上点按钮或直接回数字就能定；`/dbox list|search|<id>` 私聊可查。
-- **不碰你的数据**：数据是本地的 `items.json` + `agent.db`；密钥只配「一条取密钥的命令」，不落明文。
+- **该回来的自动回来**：对方回复了、你还没处理的，从「等对方」回到「轮到我」，标「↩ 对方回了」；派出去的 agent 做完了，也回到「轮到我」让你看报告、定下一步。
+- **agent 出选项**：每件事最多 3 个选项，第 1 项推荐，每项一行理由；选中项下面逐条列出「将执行」。agent 执行完以后，执行前出的旧选项会自动按新报告重出。
+- **按 CLI 设计指南做的终端界面**：只依赖标准库 `curses`；默认黑白灰（终端底色、一档灰、加粗、反白），状态都写成文字、不靠颜色；右栏是时间线（`◆` 要你处理、`◇` 信息），长文按句拆成条目。最小 70×14。
+- **不把人困住**：让 agent 出选项、把你写的话落成动作都在后台跑，发起后马上回到列表，行上显示「处理中」，好了再提示。
+- **托管模式**：下班前按 `b`，agent 接手能安全代办的事（记一笔、改下一步/截止/状态、暂缓、派只读核实），不替你回复或发消息；回来关掉时列出这段时间做了什么。
+- **Lark 版（可选）**：把「需要你决定」的事推成卡片，手机上点按钮或直接回数字就能定，`0` 永远是关闭此项。
+- **数据在本地**：`items.json` + `agent.db`；密钥只配「一条取密钥的命令」，不落明文。也可以只把 dbox 当界面，接你已有的后端（见「执行引擎」）。
 
 ## 安装
 
@@ -35,7 +37,7 @@ dbox add "确认下周发布时间窗口" --kind 回复 --who Bob --wait
 
 dbox refresh              # 刷新所有跟踪点，把对方有新动静的事拉回「轮到我」
 dbox think --all          # 让 agent 给需要决定的事各出 ≤3 个选项（要先配模型池）
-dbox tui                  # 进终端界面（不带子命令的 dbox 只打印帮助）
+dbox                      # 进终端界面（等同 dbox tui）
 ```
 
 常用命令：
@@ -57,7 +59,9 @@ dbox tui                  # 进终端界面（不带子命令的 dbox 只打印�
 
 ![决策面板](docs/assets/decision.png)
 
-回车把右栏换成决策面板，按数字直接选；选中项下面那行 `将执行：…` 是这一步真正会做的事。
+回车把右栏换成决策面板：`●` 是选中的动作，下面逐条列出「将执行」——会发出的回复原文、会改的状态，
+回车才执行。面板下方接着是这件事的 agent 报告、现在卡在哪、最新消息，按 `↓` 越过最后一个选项或用触摸板
+往下看。键位沿用旧版 dbox，字母大小写通用。
 
 | 键 | 作用 |
 |---|---|
@@ -74,21 +78,49 @@ dbox tui                  # 进终端界面（不带子命令的 dbox 只打印�
 | `g` | 让 agent 重新出选项 |
 | `v` | 展开背景、链接、处理记录；`l` 把焦点移到右边滚动，`h` 回列表 |
 | `u` | 立刻刷新 |
+| `b` | 托管模式开关：打开后 agent 每小时（夜里也跑）自动处理能安全代办的事——记一笔、改下一步/截止/状态、暂缓、派只读核实，不替你回复或发消息；关闭时列出这段时间做了什么（需要配置 [`[engine]`](docs/config.md)） |
 | `Tab` / `[` `]` | 切换分类 |
 | `/` | 搜索 |
 | `?` | 帮助（含例子和版本、模型池等关于信息） |
 | `q` | 退出 |
 
-字母键大小写通用。
+列表行右侧只显示最强的一个状态：`★ 待确认` > `✗ 执行失败` > `● 新报告` > `↩ 对方回了` > `执行中` >
+`… 等对方`。agent 是 Claude 时，转圈用 Claude 的星形动画。
 
-列表行里右侧的标签只显示最强的那一个：`★ 待确认` > `✗ 执行失败` > `● 新报告` > `↩ 等你回` > `⠹ 执行中`。
+触摸板/滚轮：指针在右栏就滚右栏，在列表上就移动选中；页头和分类栏上滚动不起作用。要在终端里选中
+复制文字，按住 Option（iTerm）或 Shift 再拖。
 
 启动画面（`DBOX_NO_SPLASH=1` 可跳过）：
 
 ![启动画面](docs/assets/splash.png)
 
-环境变量：`DBOX_LANG=en` 切英文、`DBOX_NO_ANIM=1` 关动画（关掉后空闲不重绘）、`DBOX_ASCII=1` 或
-`TERM=dumb` 把所有字形退化成 ASCII、`NO_COLOR` 只保留粗体/暗淡。
+环境变量：`DBOX_LANG=en` 切英文、`DBOX_THEME=color` 用彩色主题（默认 `mono` 黑白灰）、`DBOX_NO_ANIM=1`
+关动画、`DBOX_ASCII=1` 或 `TERM=dumb` 把所有字形退化成 ASCII、`NO_COLOR` 只保留粗体/暗淡。
+
+## 托管模式
+
+下班前按 `b` 打开，页头会一直显示「托管中 · 自 HH:MM 起」。打开后 agent 马上跑一轮，之后每小时一轮
+（夜里也跑），每轮挑出不需要你拍板、做了也没风险的一步直接做掉：记一笔、改下一步、改截止日、改状态、
+暂缓、派 agent 做只读核实。**不替你回复、不发任何消息、不做对外承诺**——这些会标成「留给你」，排在
+「轮到我」里等你回来。回来再按 `b` 关掉，整屏列出这段时间「做了什么 / 核实了什么 / 留给你什么」，
+每件事的处理记录里有详情。
+
+托管靠执行引擎落地（见下一节），没配引擎时按 `b` 会提示。
+
+## 执行引擎：只把 dbox 当界面
+
+已经有一套自己的决策箱后端（自己的消息发送、agent 执行、处理记录）？在配置里加一行，dbox 的所有写
+操作——执行选项、改状态、出选项、把你写的话落成动作、刷新、新建、托管开关——都交给你的命令，dbox
+自己不再写 `items.json`：
+
+```toml
+[engine]
+cmd = "/path/to/your-engine"
+```
+
+协议很简单：动作名作为最后一个参数，stdin 一段 JSON，stdout 最后一行回一段 JSON
+`{"ok": true, "message": "..."}`。动作清单和字段见 [docs/config.md](docs/config.md#engine)。调用都在
+后台线程里跑，界面不会卡；别的进程写了数据，界面 3 秒内自动刷新。
 
 ## 自治策略：什么会自动做，什么会问你
 
@@ -178,7 +210,11 @@ python scripts/migrate_legacy.py --from ~/claude-sessions/decision-box --to ~/.l
 ## FAQ
 
 **为什么不用 Textual？** 故意的约束——只依赖标准库 `curses`，少一个依赖就少一处要操心兼容性的
-地方。见 [docs/design-v5.md](docs/design-v5.md) 的 Constraints 一节。
+地方。界面设计说明见 [docs/design-v6.md](docs/design-v6.md)（按
+[CLI 设计指南](https://sunbk201.github.io/cli-guidelines-zh/) 做的取舍）。
+
+**滚动触摸板会不会误触按键？** 不会。dbox 用 SGR 鼠标编码（列数不设上限），滚轮信号整串读取，认得出的
+滚动照办，其余字节丢掉，不会被当成按键；输入框里按 Esc 随时取消。
 
 **支持 Slack/Telegram 吗？** 现在只有 Lark；`dbox/notify/base.py` 留了通知通道接口，但没有别的实现。
 
@@ -212,10 +248,18 @@ does the legwork and proposes up to 3 options you pick by number — only the ge
 ### Features
 
 - **One inbox** over seven sources: Lark chats / threads / tasks, Claude sessions, Jira, GitHub PRs, mail.
-- **Terminal UI** on stdlib `curses` only: dashboard header, list + detail panes, an inline decision
-  panel, a scrolling activity ticker. Works from 70×14 up.
-- **Agent-generated options**: at most 3 per item, the first one recommended, each with a one-line
-  rationale and a confidence score.
+- **Things come back on their own**: an item waiting on someone returns to "my turn" when they reply
+  and you haven't acted; an item handed to the agent returns when the agent finishes.
+- **Terminal UI** on stdlib `curses` only, designed after the CLI guidelines (clig.dev): black / white /
+  grey by default, states spelled out in words, a timeline detail pane, an inline radio-style decision
+  panel that previews exactly what will run. Works from 70×14 up.
+- **Agent-generated options**: at most 3 per item, the first one recommended; options made before the
+  agent's latest report are regenerated automatically.
+- **Hosted mode** (`b`): when you're off, the agent handles the safe steps (notes, next step, due date,
+  status, snooze, read-only checks) — never replies or sends anything — and shows you what it did when
+  you switch it off.
+- **Bring your own backend**: `[engine] cmd` hands every write to your own command; dbox is then just
+  the front end.
 - **Autonomy policy**: internal bookkeeping runs unattended, anything that leaves the box asks first.
 - **Optional Lark bot**: cards with numbered buttons, answerable from a phone by replying `1`–`3`
   (and `0` to close), plus `/dbox list|search|<id>` in a DM.
@@ -241,7 +285,7 @@ Python 3.11+, no third-party dependencies for the core. The Lark bot needs `lark
 dbox add "review this PR" --kind 评审 --pr owner/repo#123
 dbox refresh
 dbox think --all
-dbox tui                 # the terminal UI
+dbox                     # the terminal UI (same as `dbox tui`)
 ```
 
 Other commands: `dbox list [--json]`, `dbox run <id>`, `dbox autopilot --once`,
@@ -249,14 +293,17 @@ Other commands: `dbox list [--json]`, `dbox run <id>`, `dbox autopilot --once`,
 
 ### Daily use (keymap)
 
-`j`/`k` or arrows to move · `↵` open the decision panel from the list, run the selected option inside it
-(space does the same) · `1`–`9` pick an action (from the list this jumps straight into the decision panel) ·
-`0` close the item (sends nothing, restorable from the "closed" tab) · `g` regenerate options ·
-`i` type your own decision · `r` reply · `d`/`w`/`s`/`t` done / waiting / snooze / back to me · `u` refresh · letters are case-insensitive · `Tab` switch tab ·
-`/` search · `N` next item with new activity · `?` full keymap · `Esc` back · `q` quit.
+`j`/`k` or arrows to move (past the last option they scroll the panel) · `↵` open the decision panel,
+run the selected option inside it · `1`–`9` pick an action · `i` type your own decision (it waits as
+"★ pending" until you confirm; `c` drops it) · `r` reply (previewed first, sent on Enter) ·
+`d`/`w`/`s`/`t` done / waiting / snooze / back to me · `0` close (sends nothing) · `x` archive ·
+`m`/`p`/`e` next step / priority / due · `a` add · `o` open links · `g` regenerate options ·
+`v` expand · `h`/`l` focus list / detail · `u` refresh · `b` hosted mode · `Tab` or `[` `]` switch tab ·
+`/` search · `?` help · `q` quit. Letters are case-insensitive; the trackpad scrolls the pane under
+the pointer.
 
-Env vars: `DBOX_LANG=en`, `DBOX_NO_ANIM=1` (no animation, and no idle redraws), `DBOX_ASCII=1` or
-`TERM=dumb` (ASCII glyphs), `NO_COLOR`, `DBOX_NO_SPLASH=1`.
+Env vars: `DBOX_LANG=en`, `DBOX_THEME=color`, `DBOX_NO_ANIM=1`, `DBOX_ASCII=1` or `TERM=dumb`,
+`NO_COLOR`, `DBOX_NO_SPLASH=1`.
 
 ### Autonomy: what runs by itself, what asks
 
@@ -293,7 +340,7 @@ directory without touching the old install, so both can run side by side. See
 
 ### FAQ
 
-**Why not Textual?** Deliberate constraint — stdlib `curses` only. See [docs/design-v5.md](docs/design-v5.md).
+**Why not Textual?** Deliberate constraint — stdlib `curses` only. UI rationale: [docs/design-v6.md](docs/design-v6.md).
 
 **Slack/Telegram?** Lark only for now; `dbox/notify/base.py` is the seam another channel would plug into.
 

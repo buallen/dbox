@@ -46,7 +46,8 @@ KEYS: tuple[KeyBinding, ...] = (
     KeyBinding("a", "新建", "add_item", ("list",)),
     KeyBinding("g", "生成选项", "generate_options", ("list", "decision")),
     KeyBinding("v", "展开", "toggle_expand", ("list",)),
-    KeyBinding("u", "刷新", "refresh", ("list",)),
+    KeyBinding("u", "刷新", "refresh", ("list", "decision", "report")),
+    KeyBinding("b", "托管", "toggle_hosted", ("list", "decision")),
     KeyBinding("Tab", "分类", "next_tab", ("list",)),
     KeyBinding("/", "搜索", "search", ("list",)),
     KeyBinding("?", "帮助", "help", ("list", "decision", "report")),
@@ -58,9 +59,9 @@ KEYS: tuple[KeyBinding, ...] = (
 # verbs; everything else is in `?` help. Same order as above.
 KEYBAR: dict[str, tuple[str, ...]] = {
     "list": ("open_decision", "choose_option", "freeform", "reply", "mark_done", "mark_waiting",
-             "snooze", "close_item", "refresh", "next_tab", "search", "help", "quit"),
+             "snooze", "close_item", "refresh", "toggle_hosted", "next_tab", "search", "help", "quit"),
     "decision": ("confirm_option", "choose_option", "freeform", "reply", "close_item",
-                 "discard_decision", "generate_options", "help", "back"),
+                 "discard_decision", "generate_options", "refresh", "help", "back"),
     "report": ("help", "back", "quit"),
 }
 
@@ -88,6 +89,7 @@ _DISPATCH: dict[str, dict[str, str]] = {
         "g": "generate_options",
         "v": "toggle_expand",
         "u": "refresh",
+        "b": "toggle_hosted",
         "\t": "next_tab",
         "]": "next_tab",
         "KEY_BTAB": "prev_tab",
@@ -122,6 +124,8 @@ _DISPATCH: dict[str, dict[str, str]] = {
         "g": "generate_options",
         "i": "freeform",
         "r": "reply",
+        "u": "refresh",
+        "b": "toggle_hosted",
         "?": "help",
         "q": "quit",
         "\x1b": "back",
@@ -132,6 +136,7 @@ _DISPATCH: dict[str, dict[str, str]] = {
         **{str(n): "choose_option" for n in range(1, 10)},
     },
     "report": {
+        "u": "refresh",
         "j": "report_down",
         "k": "report_up",
         "KEY_DOWN": "report_down",
@@ -143,6 +148,12 @@ _DISPATCH: dict[str, dict[str, str]] = {
         "\x1b": "back",
         "h": "back",
         "KEY_LEFT": "back",
+    },
+    "summary": {
+        "q": "back",
+        "?": "help",
+        "\x1b": "back",
+        "\n": "back",
     },
     "help": {
         "q": "quit",

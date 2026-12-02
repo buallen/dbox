@@ -158,6 +158,17 @@ class RowVM:
     # Empty when nothing has been generated for it yet — `options_for()`
     # falls back to the item's own 下一步 only then.
     options: list[dict[str, Any]] = field(default_factory=list)
+    # When those options were generated; compared with the latest run's end
+    # to tell options made *before* the agent reported (`options_stale`).
+    options_at: str = ""
+
+    @property
+    def options_stale(self) -> bool:
+        """12-02：动作执行完、报告都出来了，显示的还是执行前的选项。
+        选项早于最近一次执行结束 → 过时，进决策面板时按报告重新出。"""
+        run = self.run
+        return bool(self.options and run is not None and run.status in (db_mod.RUN_DONE, db_mod.RUN_FAILED)
+                    and run.finished_at and self.options_at and self.options_at < run.finished_at)
 
 
 def _watch_name(watch) -> str:
@@ -241,6 +252,7 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
     for raw in data.get("items", []):
         item = Item.from_dict(raw)
         run = _latest_run(conn, item.id)
+        latest = None if conn is None else generate_mod.latest(conn, item.id)
         tag, label = _tag_of(item, run)
         rows.append(
             RowVM(
@@ -250,7 +262,8 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
                 age=relative_age(item.changed_at or item.created, now),
                 source=_source_of(item),
                 run=run,
-                options=[] if conn is None else generate_mod.latest_options(conn, item.id),
+                options=(latest or {}).get("options") or [],
+                options_at=(latest or {}).get("created_at") or "",
             )
         )
     return rows
@@ -418,6 +431,8 @@ class HeaderStats:
     # Set when an execution engine sends messages instead of dbox's own Lark
     # bot (`[engine] cmd`): the header then names it rather than saying 未配置.
     notify_via: str = ""
+    # 托管模式开始时间（HH:MM 之类），空 = 没在托管
+    hosted: str = ""
     watch_points: int = 0
     last_refresh: str = ""
     countdown: int = 0
@@ -649,7 +664,7 @@ def _tag_label(vm: RowVM, now: float | None = None) -> str:
     current frame — the view-model is built once per reload, the spinner has to
     move every 150ms."""
     if vm.tag == "running":
-        return f"{anim.spinner(now)} 执行中"
+        return f"{anim.spinner(now, vm.run.model if vm.run else None)} 执行中"
     return vm.tag_label
 
 
@@ -717,13 +732,15 @@ def header_lines(stats: HeaderStats, now: float | None = None) -> tuple[tuple[st
     pool / Lark / version / identity moved to `?` help (clig.dev: developer
     information is not shown by default)."""
     if stats.run is not None:
-        agent = (f"{anim.spinner(now)} agent 在跑 {stats.running} · run {stats.run.id} "
+        agent = (f"{anim.spinner(now, stats.run.model)} agent 在跑 {stats.running} · run {stats.run.id} "
                  f"{int(round(stats.run_ratio * 100))}%" + (f" {stats.run_elapsed}" if stats.run_elapsed else ""))
     else:
         agent = "agent 空闲"
     waiting = [f"待确认 {stats.pending}" if stats.pending else "",
                f"新报告 {stats.new_report}" if stats.new_report else "",
                f"执行失败 {stats.failed}" if stats.failed else ""]
+    if stats.hosted:
+        agent = f"托管中 · 自 {stats.hosted} 起  ·  {agent}"
     left = "  ·  ".join(x for x in [agent, *waiting] if x)
     right = f"刷新 {stats.last_refresh}  ·  {stats.clock}"
     return ((left, right),)
@@ -740,7 +757,7 @@ def header_block(stats: HeaderStats, now: float | None = None) -> list[tuple[str
     Only things you act on — what the agent is doing, what waits on you, how
     fresh the data is; developer facts stay in `?` help."""
     if stats.run is not None:
-        agent = (f"{anim.spinner(now)} 在跑 {stats.running} · run {stats.run.id} "
+        agent = (f"{anim.spinner(now, stats.run.model)} 在跑 {stats.running} · run {stats.run.id} "
                  f"{anim.bar(stats.run_ratio, HEADER_BAR_WIDTH)} {int(round(stats.run_ratio * 100))}%"
                  + (f" {stats.run_elapsed}" if stats.run_elapsed else ""))
     else:
@@ -752,6 +769,8 @@ def header_block(stats: HeaderStats, now: float | None = None) -> list[tuple[str
     fresh = f"刷新 {stats.last_refresh}"
     if stats.countdown:
         fresh += f"  ·  {theme.glyph('refresh')} {stats.countdown // 60} 分钟后再刷"
+    if stats.hosted:
+        agent = f"托管中 · 自 {stats.hosted} 起（b 关闭）  ·  {agent}"
     return [("agent", agent), ("等你", waiting),
             ("今日", f"{stats.spark}  {stats.actions_today} 动作 · {stats.decisions_today} 决策"),
             ("数据", fresh)]
@@ -775,7 +794,7 @@ def draw_header(win, stats: HeaderStats, now: float | None = None) -> None:
         widgets.addstr(win, 1, x, "─" * max(bw, 0), theme.THEME.attr(dim=True))
         for i, (label, value) in enumerate(header_block(stats, now)[: h - 2]):
             widgets.addstr(win, 2 + i, x, layout.pad(label, 6), theme.THEME.attr(dim=True))
-            attr = curses.A_BOLD if label == "等你" and value != "没有" else 0
+            attr = curses.A_BOLD if (label == "等你" and value != "没有") or value.startswith("托管中") else 0
             widgets.addstr(win, 2 + i, x + 7, layout.truncate(value, max(bw - 7, 0)), attr)
         return
     (left, right), = header_lines(stats, now)
@@ -879,7 +898,7 @@ def draw_list(win, vms: list[RowVM], sel: int, label: str, now: float | None = N
         left1 = f"{unread_mark}{vm.item.priority} {vm.item.id} {title}"
         widgets.list_row(
             win, y, ix, iw, left1,
-            tag=(f"{anim.spinner(now)} 处理中" if vm.item.id in busy else _tag_label(vm, now)), age=vm.age,
+            tag=(f"{anim.spinner(now, 'claude')} 处理中" if vm.item.id in busy else _tag_label(vm, now)), age=vm.age,
             attr=base | (curses.A_BOLD if vm.item.unread else 0),
             tag_attr=tag_attr, age_attr=theme.THEME.attr(dim=True) | selected,
             tag_width=TAG_COLUMN_WIDTH, age_width=age_w,
@@ -969,7 +988,7 @@ def _detail_lines(vm: RowVM, conn, width: int, now: float | None,
         lines.append(("", 0))
         lines.append((f"{theme.glyph('section')}agent 执行", section))
         if vm.run.status in db_mod.RUN_IN_FLIGHT:
-            head = f"{anim.spinner(now)} run {vm.run.id} {vm.run.instruction or '正在执行'}"
+            head = f"{anim.spinner(now, vm.run.model)} run {vm.run.id} {vm.run.instruction or '正在执行'}"
             lines.append((head, theme.THEME.attr("accent")))
             ratio, elapsed = run_progress(conn, vm.run, _now()) if conn is not None else (0.0, "")
             steps = run_steps(vm.run, data_dir)
@@ -1021,7 +1040,8 @@ def _detail_lines(vm: RowVM, conn, width: int, now: float | None,
     options = options_for(vm)
     if options:
         lines.append(("", 0))
-        lines.append((f"{theme.glyph('section')}推荐动作  （数字直接预览，↵ 进入决策）", section))
+        hint = "（执行前出的，回车按最新报告重新出）" if vm.options_stale else "（数字直接预览，↵ 进入决策）"
+        lines.append((f"{theme.glyph('section')}推荐动作  {hint}", section))
         for i, opt in enumerate(options):
             marker = theme.glyph("cursor") if i == 0 else " "
             attr = theme.THEME.attr("warning", bold=True) if i == 0 else theme.THEME.attr("warning")
@@ -1151,7 +1171,7 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
         # text being turned into actions): show the spinner instead of the
         # options it is about to replace, so nobody picks a stale option one
         # keystroke before it changes.
-        widgets.addstr(win, iy, ix, layout.truncate(f"{anim.spinner(now)} {busy}", iw),
+        widgets.addstr(win, iy, ix, layout.truncate(f"{anim.spinner(now, 'claude')} {busy}", iw),
                        theme.THEME.attr("accent", bold=True))
         if ih > 1:
             hint = "agent 正在读这件事的最新进展" if generating else "完成后结果显示在底部状态行"
@@ -1204,7 +1224,7 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
     offset = max(0, min(offset, max(len(tail) - room, 0)))
     shown = head + tail[offset:offset + room]
     if len(tail) > room and room > 1:
-        shown = shown[:ih - 1] + [(f"  … PgDn/PgUp 翻看下面（{offset + room}/{len(tail)}）", dim)]
+        shown = shown[:ih - 1] + [(f"  … ↓ 或触摸板往下看（{offset + room}/{len(tail)}）", dim)]
     for row_i, (text, attr) in enumerate(shown[:ih]):
         widgets.addstr(win, iy + row_i, ix, layout.truncate(text, iw), attr)
     return offset
@@ -1329,6 +1349,8 @@ class App:
         # instead of resurrecting a decision the user threw away.
         self._interpret_gen: dict[str, int] = {}
         self.report_scroll = 0
+        self.hosted_since = ""       # 托管模式开始时间；空 = 没在托管
+        self.summary_lines: list[str] = []
         self.focus = "list"          # h/l：j/k 移动列表，还是滚动右边详情
         self.detail_off = 0
         self.decision_off = 0
@@ -1339,6 +1361,8 @@ class App:
         self._worker_messages: list[str] = []
         self._wins: list = []
         self.reload()
+        if engine_mod.enabled(self.cfg):
+            threading.Thread(target=self._query_hosted, daemon=True).start()
         theme.THEME.setup(((self.cfg.get("ui") or {}).get("theme")) or None)
 
     def reload(self) -> None:
@@ -1367,6 +1391,7 @@ class App:
                      for r in self.rows]
         self.stats = collect_stats(self.rows, self.conn, self.cfg,
                                    self.store.load().get("last_refresh"))
+        self.stats = replace(self.stats, hosted=(getattr(self, "hosted_since", "") or "")[5:16])
         self.ticker = build_ticker(self.rows, self.conn, self.stats)
         self._signature = self._data_signature()
         if anchor is None:
@@ -1442,6 +1467,8 @@ class App:
         draw_list(self._win(lo.left.h, lo.left.w, lo.left.y, lo.left.x), vms, self.sel, label, now, self.busy)
 
         cur = self.current()
+        self._right_x = None if lo.right.empty else lo.right.x
+        self._panel_rows = (lo.left.y, lo.left.y + lo.left.h)
         if not lo.right.empty:
             right_win = self._win(lo.right.h, lo.right.w, lo.right.y, lo.right.x)
             if self.mode == "decision" and cur is not None:
@@ -1468,6 +1495,9 @@ class App:
         scr.noutrefresh()
         for win in self._wins:
             win.noutrefresh()
+
+    _right_x: int | None = None
+    _panel_rows: tuple[int, int] | None = None    # [top, bottom) of the list/detail panels
 
     def _win(self, h: int, w: int, y: int, x: int):
         win = curses.newwin(h, w, y, x)
@@ -1497,6 +1527,21 @@ class App:
             if cur.run is not None and not cur.run.seen and cur.run.report_json and self.conn is not None:
                 self.conn.execute("UPDATE runs SET seen=1 WHERE id=?", (cur.run.id,))
                 self.conn.commit()
+            if (cur.options_stale and cur.item.id not in self.interpreted
+                    and engine_mod.enabled(self.cfg) and cur.item.id not in self.busy):
+                # 不把人关在转圈的面板里（12-02「这种时候键会卡住没作用」）：后台重出，留在列表
+                if self._regenerate_in_place(cur.item.id):
+                    self.mode = "list"
+                    self.message = (f"{cur.item.id} 的选项是执行前出的，agent 正在按最新报告重出"
+                                    "（约半分钟），好了会提示；先处理别的")
+
+    def _regenerate_in_place(self, item_id: str) -> bool:
+        """选项过时：留在决策面板里，转圈期间不让选旧选项，出好了直接换上。"""
+        def work() -> str:
+            reply = engine_mod.call(self.cfg, "suggest", {"item_id": item_id})
+            return (f"● {item_id} 已按最新报告重新出选项" if reply.get("ok")
+                    else f"✗ {item_id} 重新出选项失败：{reply.get('message')}（旧选项仍可用，g 再试）")
+        return self._in_background(item_id, "agent 正在按最新报告重新出选项…", work)
 
     def open_report(self) -> None:
         cur = self.current()
@@ -1522,6 +1567,8 @@ class App:
 
     def back(self) -> None:
         """Esc：离开面板。写好的决定不会因此丢掉——它留着「★ 待确认」，要丢按 x。"""
+        if self.mode == "summary":
+            self.summary_lines = []
         self.mode = getattr(self, "_report_from", "list") if self.mode == "report" else "list"
         self._report_from = "list"
         self.reload()
@@ -1551,7 +1598,7 @@ class App:
         cur = self.current()
         if cur is None:
             return
-        until = _SNOOZE_CHOICES.get(until.strip(), until.strip())
+        until = _SNOOZE_CHOICES.get(clean_input(until), clean_input(until))
         if engine_mod.enabled(self.cfg):
             if not until:
                 self.message = "没有暂缓：要写暂缓到什么时候（如 明天 10:00、周五、3d）"
@@ -1566,7 +1613,7 @@ class App:
         cur = self.current()
         if cur is None:
             return
-        remark = remark.strip()
+        remark = clean_input(remark)
         if engine_mod.enabled(self.cfg):
             actions = [{"type": "status", "to": status}] + ([{"type": "note", "text": remark}] if remark else [])
             self._execute(cur.item.id, {"label": label or note, "actions": actions}, label or note)
@@ -1594,6 +1641,7 @@ class App:
 
     def reply(self, text: str = "") -> None:
         """r：写回复。不直接发——先放进决策面板给你看一眼，回车才发（发错了收不回）。"""
+        text = clean_input(text)
         text = text.strip()
         cur = self.current()
         if not text or cur is None:
@@ -1605,10 +1653,12 @@ class App:
         self.message = f"{cur.item.id} 回复已备好：看右边，回车发出，c 丢掉"
 
     def set_next(self, text: str = "") -> None:
+        text = clean_input(text)
         if text.strip():
             self._edit(f"下一步 = {text.strip()}", [{"type": "next", "text": text.strip()}])
 
     def set_priority(self, text: str = "") -> None:
+        text = clean_input(text)
         value = text.strip().upper()
         value = f"P{value}" if value in ("0", "1", "2", "3") else value
         if value in ("P0", "P1", "P2", "P3"):
@@ -1617,6 +1667,7 @@ class App:
             self.message = "优先级写 P0 / P1 / P2（或 0 / 1 / 2）"
 
     def set_due(self, text: str = "") -> None:
+        text = clean_input(text)
         value = text.strip()
         if re.fullmatch(r"\d{1,2}-\d{1,2}", value):
             mo, d = value.split("-")
@@ -1652,6 +1703,7 @@ class App:
         self.message = f"已在浏览器打开 {min(len(urls), 3)} 个链接" + (f"（共 {len(urls)} 个）" if len(urls) > 3 else "")
 
     def add_item(self, title: str = "") -> None:
+        title = clean_input(title)
         title = title.strip()
         if not title:
             return
@@ -1735,7 +1787,9 @@ class App:
             try:
                 message = fn()
             except Exception as exc:  # noqa: BLE001 - a worker crash must not kill the TUI
-                message = f"✗ {item_id} {label.rstrip('…')}失败：{exc}"
+                what = label.split("：")[0].split("…")[0].removeprefix("正在")
+                who = "" if item_id in ("*", "+") else f"{item_id} "
+                message = f"✗ {who}{what}没有完成：{exc}"
             finally:
                 self.busy.pop(item_id, None)
             if message:
@@ -1763,11 +1817,13 @@ class App:
     def refresh(self) -> None:
         """r：立刻拉一次新消息/状态（后台跑，结果到了屏幕自己会更新）。"""
         if engine_mod.enabled(self.cfg):
+            # 同步等刷新跑完（引擎里约 1 分钟），结果写明哪些等对方的回到了轮到我
             def work() -> str:
-                reply = engine_mod.call(self.cfg, "refresh", {}, timeout=60)
-                return ("↻ " + (reply.get("message") or "已开始刷新")) if reply.get("ok") \
-                    else f"✗ 刷新没有开始：{reply.get('message')}"
-            self._in_background("*", "正在刷新…", work)
+                reply = engine_mod.call(self.cfg, "refresh", {}, timeout=480)
+                return ("↻ " + (reply.get("message") or "刷新完成")) if reply.get("ok") \
+                    else f"✗ {reply.get('message') or '刷新失败'}"
+            if self._in_background("*", "正在刷新：拉新消息、看等对方的有没有回…", work):
+                self.message = "↻ 正在刷新：拉新消息、看等对方的有没有回（约 1 分钟，可以继续操作）"
             return
         import subprocess
         import sys
@@ -1841,12 +1897,81 @@ class App:
             self.decision_sel = index
 
     def decision_up(self) -> None:
+        """↑/k：内容已往下滚过就先滚回去，回到顶部后再往上换选项。"""
+        if self._leave_busy_panel(down=False):
+            return
+        if self.decision_off > 0:
+            self.decision_off = max(self.decision_off - DECISION_STEP, 0)
+            return
         self.decision_sel = max(self.decision_sel - 1, 0)
 
     def decision_down(self) -> None:
+        """↓/j：在选项间往下换；已经是最后一个选项，就继续往下滚看报告和消息（12-02 反馈
+        「让用户用 ↓ 键或者触摸板滚动都可以，不要只能用 PgUp/PgDn」）。"""
+        if self._leave_busy_panel(down=True):
+            return
         cur = self.current()
-        if cur is not None:
-            self.decision_sel = min(self.decision_sel + 1, max(len(self.current_options(cur)) - 1, 0))
+        if cur is None:
+            return
+        last = max(len(self.current_options(cur)) - 1, 0)
+        if self.decision_sel < last:
+            self.decision_sel += 1
+        else:
+            self.decision_off += DECISION_STEP
+
+    # -- 托管模式（b）：打开后 agent 在你下班时自动处理能安全代办的事 --
+
+    def _query_hosted(self) -> None:
+        try:
+            reply = engine_mod.call(self.cfg, "autopilot", {}, timeout=30)
+        except Exception:  # noqa: BLE001 - 查不到就当没开，不影响使用
+            return
+        self.hosted_since = reply.get("since") or ("?" if reply.get("on") else "")
+        self._dirty = True
+
+    def toggle_hosted(self) -> None:
+        if not engine_mod.enabled(self.cfg):
+            self.message = "托管模式需要配置执行引擎（[engine] cmd）"
+            return
+        turn_on = not self.hosted_since
+
+        def work() -> str:
+            reply = engine_mod.call(self.cfg, "autopilot", {"on": turn_on}, timeout=60)
+            if not reply.get("ok"):
+                return f"✗ 托管没有切换：{reply.get('message')}"
+            self.hosted_since = reply.get("since") or ("?" if reply.get("on") else "")
+            if not reply.get("on") and reply.get("summary"):
+                self.summary_lines = list(reply["summary"])
+                self.mode = "summary"
+            return ("● " if reply.get("on") else "✓ ") + (reply.get("message") or "")
+
+        self._in_background("~", "正在打开托管…" if turn_on else "正在关闭托管、汇总这段时间做了什么…", work)
+
+    def _leave_busy_panel(self, down: bool) -> bool:
+        """面板里这一项正在后台处理（只显示转圈）时，j/k/方向键直接回列表并移动。"""
+        cur = self.current()
+        if self.mode != "decision" or cur is None or cur.item.id not in self.busy:
+            return False
+        self.mode = "list"
+        (self.move_down if down else self.move_up)()
+        return True
+
+    def wheel(self, down: bool, x: int | None = None, y: int | None = None) -> None:
+        """触摸板/滚轮：指针在右栏就滚右栏，在左栏就移动列表；在页头、分类栏、
+        底栏上滚什么都不动（12-02「鼠标或者触摸板不要滚动这块区域」）。"""
+        if y is not None and self._panel_rows is not None and not (
+                self._panel_rows[0] <= y < self._panel_rows[1]):
+            return
+        on_right = self._right_x is not None and x is not None and x >= self._right_x
+        step = 3
+        if self.mode == "decision" and (on_right or self._right_x is None):
+            self.decision_off = max(self.decision_off + (step if down else -step), 0)
+        elif self.mode == "report":
+            self.report_scroll = max(self.report_scroll + (step if down else -step), 0)
+        elif on_right:
+            self.detail_off = max(self.detail_off + (step if down else -step), 0)
+        elif self.mode == "list":
+            (self.move_down if down else self.move_up)()
 
     def _handlers(self, raw_item: dict[str, Any]) -> dict[str, Any]:
         """执行选中项需要的外部动作处理器：reply 走已配置的通知通道；run 在后台起
@@ -2005,6 +2130,7 @@ class App:
 
     def freeform(self, text: str = "") -> None:
         """i：自己写决定，执行引擎把它落成动作，回到决策面板等你回车确认。"""
+        text = clean_input(text)
         text = text.strip()
         cur = self.current()
         if not text or cur is None:
@@ -2041,7 +2167,7 @@ class App:
             self.message = f"{item_id} 正在把你写的落成动作，先处理别的，好了会提示"
 
     def search(self, text: str = "") -> None:
-        self.filter_text = text
+        self.filter_text = clean_input(text)
         self.sel = 0
 
     def help(self) -> None:
@@ -2083,8 +2209,21 @@ _HELP_GROUPS = (
     ("改状态", ("mark_done", "mark_waiting", "snooze", "restore", "toggle_archive")),
     ("编辑", ("set_next", "set_priority", "set_due", "add_item", "open_links", "generate_options",
               "discard_decision")),
-    ("查看与导航", ("next_tab", "search", "toggle_expand", "refresh", "help", "back", "quit")),
+    ("查看与导航", ("next_tab", "search", "toggle_expand", "refresh", "toggle_hosted", "help", "back", "quit")),
 )
+
+
+def draw_summary(win, lines: list[str]) -> None:
+    """关闭托管时的汇总：托管期间 agent 做了什么、留给你什么。"""
+    h, w = win.getmaxyx()
+    if h <= 0 or w <= 0:
+        return
+    rows = ["托管期间 agent 做了什么    （回车或 Esc 返回；每件事的处理记录里有详情）", ""] + list(lines)
+    for i, line in enumerate(rows[: max(h - 2, 0)]):
+        attr = curses.A_BOLD if i == 0 or (line and not line.startswith(" ")) else 0
+        if line.startswith("  留给你"):
+            attr = curses.A_BOLD
+        widgets.addstr(win, i + 1, 2, layout.truncate(line, max(w - 4, 0)), attr)
 
 
 def help_text(stats: HeaderStats | None = None) -> list[str]:
@@ -2123,6 +2262,50 @@ def draw_help(win, stats: HeaderStats | None = None) -> None:
         widgets.addstr(win, i + 1, 2, layout.truncate(line, max(w - 4, 0)), curses.A_BOLD if bold else 0)
 
 
+def _drain_escape(stdscr, restore_timeout: int) -> str:
+    """The bytes that arrived right after an ESC, as text ("" = a lone Esc)."""
+    out: list[str] = []
+    stdscr.timeout(60)
+    try:
+        while len(out) < 65536:                     # 读到没有后续字节为止：一串滚轮可能上百字节
+            nxt = stdscr.getch()
+            if nxt == -1:
+                break
+            out.append(chr(nxt) if 0 <= nxt < 0x110000 else "")
+    finally:
+        stdscr.timeout(restore_timeout)
+    return "".join(out)
+
+
+_SGR_MOUSE = re.compile(r"\[<(\d+);(\d+);(\d+)[Mm]")
+
+
+def parse_wheels(seq: str) -> list[tuple[bool, int, int]]:
+    """Every wheel event in a burst of escape sequences (the leading ESC of the
+    first one already consumed). Everything else in the burst is dropped."""
+    events = []
+    for part in ("\x1b" + seq).split("\x1b"):
+        wheel = parse_wheel(part) if part else None
+        if wheel is not None:
+            events.append(wheel)
+    return events
+
+
+def parse_wheel(seq: str) -> tuple[bool, int, int] | None:
+    """`(down, x, y)` for a wheel event in xterm SGR (`[<65;10;12M`) or X10
+    (`[M` + 3 bytes) form, 0-based coordinates; None for anything else."""
+    m = _SGR_MOUSE.match(seq)
+    if m:
+        b, x, y = int(m.group(1)), int(m.group(2)) - 1, int(m.group(3)) - 1
+    elif seq.startswith("[M") and len(seq) >= 5:
+        b, x, y = ord(seq[2]) - 32, ord(seq[3]) - 33, ord(seq[4]) - 33
+    else:
+        return None
+    if b & 64 and (b & 3) in (0, 1):
+        return (b & 3) == 1, x, y
+    return None
+
+
 def _decode_key(ch: int) -> str:
     if ch in (10, 13, curses.KEY_ENTER):
         return "\n"
@@ -2145,28 +2328,78 @@ def _decode_key(ch: int) -> str:
     return ""
 
 
-def _prompt(stdscr, label: str, restore_timeout: int = -1) -> str:
-    """读一行输入（`/` 搜索、`i` 自己写决定）。
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
-    `getstr()` 必须跑在**阻塞**窗口上：主循环平时给 stdscr armed 一个 150ms 的
-    动画 tick 超时，带着它进 getstr，ncurses 会在半截输入上超时返回，剩下的字符
-    回到主循环当命令派发——按 `/` 再打 `D01`，`0` 命中「关闭此项」把 D01 关掉了，
-    而不是搜它（12-02 T17 pty 冒烟照出来的）。所以这里临时转阻塞，出去再把调用方
-    当前的超时 armed 回去。"""
+
+def clean_input(text: str) -> str:
+    """去掉控制字符：终端转义序列的残片（ESC 等）绝不能写进事项（12-02 D01 的下一步被写成 \\x1b）。"""
+    return _CONTROL_CHARS.sub("", text or "").strip()
+
+
+def _prompt(stdscr, label: str, restore_timeout: int = -1) -> str:
+    """读一行输入（搜索、写决定、回复、改下一步…）。回车确认，Esc 取消（返回 ""），
+    退格删字。自己逐字读而不用 getstr：getstr 不认 Esc（12-02「按 ESC 还退不掉」），
+    而且滚轮等转义序列会原样落进输入里。读时转阻塞，出去再把调用方的超时 armed 回去。"""
     h, w = stdscr.getmaxyx()
     y = max(h - 1, 0)
-    widgets.addstr(stdscr, y, 0, layout.pad(label, w))
+    lw = layout.display_width(label)
+    room = max(w - lw - 1, 1)
+    buf: list[str] = []
     stdscr.timeout(-1)
-    curses.echo()
     curses.curs_set(1)
     try:
-        raw = stdscr.getstr(y, layout.display_width(label), max(w - layout.display_width(label) - 1, 0))
+        while True:
+            text = "".join(buf)
+            shown = text
+            while layout.display_width(shown) > room:      # 太长时只显示末尾
+                shown = shown[1:]
+            widgets.addstr(stdscr, y, 0, layout.pad(label + shown, max(w - 1, 0)))
+            try:
+                stdscr.move(y, min(lw + layout.display_width(shown), max(w - 1, 0)))
+            except curses.error:
+                pass
+            try:
+                ch = stdscr.get_wch()
+            except curses.error:
+                continue
+            if ch in ("\n", "\r") or ch == curses.KEY_ENTER:
+                return clean_input(text)
+            if ch == "\x1b":
+                if _drain_escape(stdscr, -1):
+                    continue                                 # 滚轮/方向键等序列：忽略
+                return ""                                    # 单独的 Esc：取消
+            if ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                if buf:
+                    buf.pop()
+                continue
+            if ch == "\x15":                                 # Ctrl-U 清空
+                buf.clear()
+                continue
+            if isinstance(ch, str) and ch.isprintable():
+                buf.append(ch)
+            # 其余（KEY_MOUSE、方向键、功能键）忽略
     finally:
-        curses.noecho()
         curses.curs_set(0)
         stdscr.timeout(restore_timeout)
-    return raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else str(raw)
 
+
+_SGR_MOUSE_ON = "\x1b[?1006h"
+_SGR_MOUSE_OFF = "\x1b[?1006l"
+
+
+def _term_write(seq: str) -> None:
+    import sys
+    try:
+        if sys.stdout.isatty():
+            sys.stdout.write(seq)
+            sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+
+
+DECISION_STEP = 3
+_WHEEL_UP = getattr(curses, "BUTTON4_PRESSED", 0x80000)
+_WHEEL_DOWN = getattr(curses, "BUTTON5_PRESSED", 0x200000)
 
 # Handlers that read one line first; the label is shown on the bottom row.
 PROMPTS: dict[str, str] = {
@@ -2208,12 +2441,28 @@ def run(stdscr, store: Store, conn, cfg: dict[str, Any] | None = None) -> None:
     calls the draw methods directly instead). Wired to `dbox tui` in T8."""
     curses.curs_set(0)
     stdscr.keypad(True)
+    # 触摸板/滚轮：只要滚轮事件（按住 Option/Shift 仍可在终端里选中复制文字）
+    try:
+        curses.mousemask(_WHEEL_UP | _WHEEL_DOWN)
+        curses.mouseinterval(0)
+        # 用 SGR 鼠标编码（坐标不设上限）：xterm 老编码超过 ~223 列就把坐标编成乱码，
+        # curses 认不出、逐字节当按键派发——数字 0 关掉事项、m 弹出改下一步（12-02）。
+        _term_write(_SGR_MOUSE_ON)
+    except curses.error:
+        pass   # 无真实终端（测试替身）或终端不支持鼠标：键盘照常可用
     timeout = loop_timeout()
     if timeout == -1:
         timeout = IDLE_POLL_MS
     stdscr.timeout(timeout)
     app = App(store, conn, cfg)
     need_draw = True
+    try:
+        _run_loop(stdscr, app, timeout, need_draw)
+    finally:
+        _term_write(_SGR_MOUSE_OFF)
+
+
+def _run_loop(stdscr, app: "App", timeout: int, need_draw: bool) -> None:
 
     while app.running:
         if app.poll_background():
@@ -2234,10 +2483,14 @@ def run(stdscr, store: Store, conn, cfg: dict[str, Any] | None = None) -> None:
                 stdscr.erase()
                 app.draw_report_fullscreen(stdscr)
             elif app.mode == "help":
-                draw_help(stdscr)
+                stdscr.erase()
+                draw_help(stdscr, app.stats.at())
+            elif app.mode == "summary":
+                stdscr.erase()
+                draw_summary(stdscr, app.summary_lines)
             else:
                 app.draw(stdscr)
-            if app.mode in ("report", "help"):
+            if app.mode in ("report", "help", "summary"):
                 stdscr.refresh()
             else:
                 curses.doupdate()
@@ -2248,6 +2501,26 @@ def run(stdscr, store: Store, conn, cfg: dict[str, Any] | None = None) -> None:
             need_draw = app.maybe_reload()
             continue
         need_draw = True
+        if ch == 27:
+            # ESC：单独按的是「返回」；后面紧跟着字符的是终端发来的转义序列（滚轮等）。
+            # 把整串读完：认得出的滚轮照办，认不出的丢掉——否则序列里的 [ M a 会被
+            # 当成「上一个分类 / 改下一步 / 新建」（12-02 触摸板一滚跳到「全部」）。
+            seq = _drain_escape(stdscr, timeout)
+            if seq:
+                for down, mx, my in parse_wheels(seq):
+                    app.wheel(down, mx, my)
+                stdscr.clearok(True)
+                continue
+        if ch == curses.KEY_MOUSE:
+            try:
+                _, mx, _my, _, bstate = curses.getmouse()
+            except curses.error:
+                continue
+            if bstate & (_WHEEL_UP | _WHEEL_DOWN):
+                app.wheel(bool(bstate & _WHEEL_DOWN), mx, _my)
+            # 终端可能已经自己把画面滚走了一截（页头被推出屏幕）：下一帧整屏重画
+            stdscr.clearok(True)
+            continue
         key = _decode_key(ch)
         context = "decision" if app.mode == "decision" else app.mode
         handler = keys.handler_for(context, key)

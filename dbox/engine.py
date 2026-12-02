@@ -17,6 +17,10 @@ Verbs and payloads:
     interpret  {"item_id", "text"}               -> reply has "options"
     refresh    {"item_id"?}                      (may return before it ends)
     add        {"title"}                         -> message names the new id
+    autopilot  {} query / {"on": bool} switch    -> "on", "since", and on
+                                                    switching off a "summary"
+                                                    (list of lines) of what the
+                                                    agent did meanwhile
 
 Every reply is `{"ok": bool, "message": str, ...}`. Only the last non-empty
 stdout line is parsed, so an engine may print progress lines before it.
@@ -28,7 +32,7 @@ import shlex
 import subprocess
 from typing import Any
 
-VERBS = ("execute", "suggest", "interpret", "refresh", "add")
+VERBS = ("execute", "suggest", "interpret", "refresh", "add", "autopilot")
 
 
 class EngineError(RuntimeError):

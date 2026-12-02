@@ -27,6 +27,13 @@ if mode == "garbage":
     print("not json at all"); sys.exit(3)
 if mode == "fail":
     print(json.dumps({{"ok": False, "message": "对方群发不进去"}}, ensure_ascii=False)); sys.exit(1)
+if verb == "autopilot":
+    on = payload.get("on")
+    out = {{"ok": True, "on": bool(on), "since": "2026-12-02 19:02" if on else "",
+           "message": "托管已打开" if on else "托管已关闭：做了 1 件"}}
+    if on is False:
+        out["summary"] = ["托管 19:02 → 08:30：看了 3 次，做了 1 件", "  做了  D01  记一笔"]
+    print(json.dumps(out, ensure_ascii=False)); sys.exit(0)
 if verb == "interpret":
     print("progress line that must be ignored")
     print(json.dumps({{"ok": True, "message": "ok", "options": [
@@ -46,7 +53,9 @@ def engine(tmp_path):
     def calls():
         if not log.exists():
             return []
-        return [json.loads(line) for line in log.read_text().splitlines()]
+        # 启动时界面会在后台查一次托管状态（autopilot {}），与被测动作无关
+        return [c for c in (json.loads(line) for line in log.read_text().splitlines())
+                if not (c["verb"] == "autopilot" and c["payload"] == {})]
 
     return {"cfg": {"engine": {"cmd": str(script), "timeout": 20}}, "calls": calls}
 
@@ -420,3 +429,166 @@ def test_reply_from_the_other_side_brings_a_waiting_item_back(tmp_path, monkeypa
     row = next(r for r in app.rows if r.item.id == "D02")
     assert "等你回" not in row.tag_label
     assert row.tag_label.endswith("对方回了" if back else "等对方")
+
+
+def test_claude_runs_spin_with_claudes_star(monkeypatch):
+    from dbox.tui import anim
+    monkeypatch.delenv("DBOX_NO_ANIM", raising=False)
+    frames = {anim.spinner(t * anim.PERIOD_MS / 1000, "claude-opus-5-5") for t in range(12)}
+    assert frames <= set(anim.CLAUDE_FRAMES) and "✻" in frames
+    assert anim.spinner(0.0, "gpt-6") in theme_frames()
+
+
+def theme_frames():
+    from dbox.tui import theme
+    return theme.spinner_frames()
+
+
+def test_options_made_before_the_last_report_are_regenerated_on_open(tmp_path, monkeypatch, engine):
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"])
+    app.conn.execute("INSERT INTO generations (item_id, basis_hash, kind, options_json, created_at) "
+                     "VALUES ('D01', 'h', 'suggest', ?, '2026-12-02 10:00')",
+                     (json.dumps([{"label": "派 agent 查一下", "actions": [{"type": "run", "text": "查"}]}],
+                                 ensure_ascii=False),))
+    app.conn.commit()
+    rid = db_mod.start_run(app.conn, "D01", "查", started_at="2026-12-02 10:01")
+    db_mod.finish_run(app.conn, rid, result_status="ok", finished_at="2026-12-02 10:20", report_json="{}")
+    app.reload()
+    assert app.rows[0].options_stale
+    text = "\n".join(t for t, _ in app_mod._detail_lines(app.rows[0], app.conn, 80, 0.0, None))
+    assert "执行前出的" in text
+    app.open_decision()
+    assert app.mode == "list" and "D01" in app.busy         # 后台重出，人留在列表不被困住
+    _settle(app)
+    assert engine["calls"]()[-1] == {"verb": "suggest", "payload": {"item_id": "D01"}}
+
+
+def test_fresh_options_are_not_regenerated(tmp_path, monkeypatch, engine):
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"])
+    rid = db_mod.start_run(app.conn, "D01", "查", started_at="2026-12-02 10:01")
+    db_mod.finish_run(app.conn, rid, result_status="ok", finished_at="2026-12-02 10:20", report_json="{}")
+    app.conn.execute("INSERT INTO generations (item_id, basis_hash, kind, options_json, created_at) "
+                     "VALUES ('D01', 'h', 'suggest', ?, '2026-12-02 10:30')",
+                     (json.dumps([{"label": "关掉", "actions": [{"type": "status", "to": "done"}]}],
+                                 ensure_ascii=False),))
+    app.conn.commit()
+    app.reload()
+    assert not app.rows[0].options_stale
+    app.open_decision()
+    assert not app.busy and engine["calls"]() == []
+
+
+def test_background_failure_reads_as_a_sentence(tmp_path, monkeypatch, engine):
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"])
+    def boom(*a, **k):
+        raise engine_mod.EngineError("执行引擎 60 秒没有返回")
+    monkeypatch.setattr(engine_mod, "call", boom)
+    app.refresh()
+    _settle(app)
+    assert app.message == "✗ 刷新没有完成：执行引擎 60 秒没有返回"
+
+
+def test_down_past_the_last_option_scrolls_the_panel(tmp_path, monkeypatch):
+    opts = [{"title": "一", "actions": [{"type": "note"}]}, {"title": "二", "actions": [{"type": "note"}]}]
+    app, _ = _app(tmp_path, monkeypatch, {}, opts)
+    app.open_decision()
+    app.decision_down()
+    assert app.decision_sel == 1 and app.decision_off == 0
+    app.decision_down()                          # 已是最后一个选项：往下滚，不卡住
+    assert app.decision_sel == 1 and app.decision_off == app_mod.DECISION_STEP
+    app.decision_up()                            # 先滚回去
+    assert app.decision_off == 0 and app.decision_sel == 1
+    app.decision_up()
+    assert app.decision_sel == 0
+
+
+def test_trackpad_scrolls_the_pane_under_the_pointer(tmp_path, monkeypatch):
+    app, store = _app(tmp_path, monkeypatch, {}, [{"title": "一", "actions": [{"type": "note"}]}])
+    data = store.load(force=True)
+    data["items"].append({"id": "D02", "title": "二", "status": "todo", "watch": [], "history": []})
+    store.save(data)
+    app.reload()
+    app._right_x = 60
+    app.wheel(True, x=10)                        # 左栏：移动选中
+    assert app.sel == 1
+    app.wheel(True, x=80)                        # 右栏：滚详情
+    assert app.detail_off == 3
+    app.open_decision()
+    app.wheel(True, x=80)
+    assert app.decision_off == 3
+
+
+def test_refresh_works_from_every_panel():
+    for ctx in ("list", "decision", "report"):
+        assert keys.handler_for(ctx, "u") == "refresh" and keys.handler_for(ctx, "U") == "refresh"
+    assert "u 刷新" in keys.keybar("decision", 200)
+
+
+def test_wheel_over_header_or_tabs_does_nothing(tmp_path, monkeypatch):
+    app, store = _app(tmp_path, monkeypatch, {})
+    data = store.load(force=True)
+    data["items"].append({"id": "D02", "title": "二", "status": "todo", "watch": [], "history": []})
+    store.save(data)
+    app.reload()
+    app._right_x, app._panel_rows = 60, (8, 40)
+    tab, sel = app.tab, app.sel
+    app.wheel(True, x=10, y=2)                   # 页头
+    app.wheel(True, x=10, y=7)                   # 分类栏
+    app.wheel(True, x=10, y=41)                  # 底栏
+    assert (app.tab, app.sel, app.detail_off) == (tab, sel, 0)
+    app.wheel(True, x=10, y=12)                  # 列表区才动
+    assert app.sel == 1
+
+
+@pytest.mark.parametrize("seq, want", [
+    ("[<65;10;12M", (True, 9, 11)),
+    ("[<64;3;4M", (False, 2, 3)),
+    ("[Ma*,", (True, 9, 11)),
+    ("[<0;10;12M", None),          # 普通点击：不当滚轮
+    ("[A", None),                  # 方向键之类：不当滚轮
+])
+def test_wheel_sequences_are_parsed_not_typed(seq, want):
+    assert app_mod.parse_wheel(seq) == want
+
+
+def test_arrow_keys_leave_a_busy_panel_instead_of_freezing(tmp_path, monkeypatch):
+    app, store = _app(tmp_path, monkeypatch, {}, [{"title": "一", "actions": [{"type": "note"}]}])
+    data = store.load(force=True)
+    data["items"].append({"id": "D02", "title": "二", "status": "todo", "watch": [], "history": []})
+    store.save(data)
+    app.reload()
+    app.open_decision()
+    app.busy[app.current().item.id] = "agent 正在按最新报告重新出选项…"
+    app.decision_down()
+    assert app.mode == "list" and app.sel == 1
+
+
+def test_a_long_burst_of_wheel_events_never_types_keys():
+    burst = "[<65;10;12M" + "".join("\x1b[<65;10;12M" for _ in range(30)) + "\x1b[<64;40;20M"
+    events = app_mod.parse_wheels(burst)
+    assert len(events) == 32 and events[-1] == (False, 39, 19)
+
+
+def test_control_characters_never_reach_an_item(tmp_path, monkeypatch, engine):
+    assert app_mod.clean_input("\x1b[<65;1下一步\x7f ") == "[<65;1下一步"
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [])
+    app.set_next("\x1b")                       # 只剩控制字符 → 什么都不做
+    assert engine["calls"]() == []
+
+
+def test_b_toggles_hosted_mode_and_shows_what_happened(tmp_path, monkeypatch, engine):
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [])
+    app.toggle_hosted()
+    _settle(app)
+    assert engine["calls"]()[-1] == {"verb": "autopilot", "payload": {"on": True}}
+    assert app.hosted_since == "2026-12-02 19:02" and app.stats.hosted == "12-02 19:02"
+    (left, _), = app_mod.header_lines(app.stats, now=0.0)
+    assert left.startswith("托管中 · 自 12-02 19:02 起")
+    app.toggle_hosted()
+    _settle(app)
+    assert engine["calls"]()[-1] == {"verb": "autopilot", "payload": {"on": False}}
+    assert app.mode == "summary" and "D01" in "\n".join(app.summary_lines)
+    assert app.hosted_since == ""
+    app.back()
+    assert app.mode == "list" and app.summary_lines == []
+    assert keys.handler_for("list", "b") == "toggle_hosted" and keys.handler_for("list", "B") == "toggle_hosted"

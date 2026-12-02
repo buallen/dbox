@@ -38,9 +38,18 @@ def frame(period_ms: int = PERIOD_MS, now: float | None = None) -> int:
     return int(_now_ms(now) // period_ms)
 
 
-def spinner(now: float | None = None) -> str:
+#: Claude Code's own "thinking" glyph, played forward then back (12-02: when
+#: the agent is Claude, use Claude's waiting animation).
+CLAUDE_FRAMES = "·✢✳✶✻✽✻✶✳✢"
+
+
+def spinner(now: float | None = None, model: str | None = None) -> str:
+    """One spinner frame. `model` picks the glyph set: a Claude model gets
+    Claude's star animation, anything else the braille dots."""
     if no_anim():
         return NO_ANIM_SPINNER_ASCII if theme.ascii_mode() else NO_ANIM_SPINNER
+    if model and "claude" in model.lower() and not theme.ascii_mode():
+        return CLAUDE_FRAMES[frame(PERIOD_MS, now) % len(CLAUDE_FRAMES)]
     frames = theme.spinner_frames()
     return frames[frame(PERIOD_MS, now) % len(frames)]
 
