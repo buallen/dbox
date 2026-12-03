@@ -101,3 +101,13 @@ def test_lark_cards_primary_key_is_item_and_gid(tmp_path: Path) -> None:
     conn.commit()
     row = conn.execute("SELECT state FROM lark_cards WHERE item_id=? AND gid=?", ("D01", 1)).fetchone()
     assert row["state"] == "open"
+
+
+def test_connect_uses_wal_so_readers_are_not_blocked_by_a_writer(tmp_path: Path) -> None:
+    writer = db.connect(tmp_path)
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute("INSERT INTO runs (item_id, instruction, status) VALUES ('D01', 'x', 'queued')")
+    reader = db.connect(tmp_path)
+    assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert reader.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0  # reads while the write is open
+    writer.rollback()

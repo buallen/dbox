@@ -620,3 +620,19 @@ def test_late_startup_query_does_not_undo_a_toggle(tmp_path, monkeypatch, engine
     monkeypatch.setattr(engine_mod, "call", query_while_user_toggles)
     app._query_hosted()                       # 晚到的「未托管」不能覆盖切换结果
     assert app.hosted_since == "2026-12-02 19:02"
+
+
+def test_reload_skips_a_tick_when_the_db_is_locked(tmp_path, monkeypatch):
+    import sqlite3
+    app, store = _app(tmp_path, monkeypatch, {})
+    data = store.load(force=True)
+    data["items"][0]["title"] = "别的进程正在写"
+    time.sleep(0.01)
+    store.save(data)
+    os.utime(store.data_file, (time.time() + 5, time.time() + 5))
+
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(app, "reload", locked)
+    assert app.maybe_reload() is False  # no crash; the next idle tick retries

@@ -13,6 +13,7 @@ generation will eventually produce through the same function.
 """
 from __future__ import annotations
 
+import sqlite3
 import curses
 import getpass
 import html
@@ -1439,7 +1440,12 @@ class App:
         second terminal changed the data. Called by `run()` on idle ticks."""
         if self._data_signature() == self._signature:
             return False
-        self.reload()
+        try:
+            self.reload()
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e):
+                raise
+            return False  # a writer held the lock past the timeout; retry on the next idle tick
         return True
 
     def visible_rows(self) -> list[RowVM]:

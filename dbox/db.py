@@ -16,8 +16,15 @@ def db_path(data_dir: Path | str) -> Path:
 def connect(data_dir: Path | str) -> sqlite3.Connection:
     path = db_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    # Background refreshes, agent runs and the Lark bot write this file while the
+    # TUI reads it: wait for locks instead of failing, and use WAL so readers are
+    # never blocked by a writer.
+    conn = sqlite3.connect(path, timeout=15)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError:
+        pass  # another process holds a lock right now; the next connect will switch
     init_schema(conn)
     return conn
 
