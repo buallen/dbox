@@ -2502,20 +2502,31 @@ def loop_timeout(*, busy: bool = False) -> int:
     return anim.PERIOD_MS if (anim.active() or busy) else -1
 
 
+def mouse_capture(cfg: dict[str, Any] | None) -> bool:
+    """Whether the TUI grabs the mouse itself. Off by default so on-screen text
+    can be selected and copied; `ui.mouse = "wheel"` grabs the wheel instead."""
+    value = ((cfg or {}).get("ui") or {}).get("mouse")
+    return str(value).strip().lower() in ("wheel", "true", "1", "on")
+
+
 def run(stdscr, store: Store, conn, cfg: dict[str, Any] | None = None) -> None:
     """Real interactive entry point (not exercised by `tools/shot.py`, which
     calls the draw methods directly instead). Wired to `dbox tui` in T8."""
     curses.curs_set(0)
     stdscr.keypad(True)
-    # 触摸板/滚轮：只要滚轮事件（按住 Option/Shift 仍可在终端里选中复制文字）
-    try:
-        curses.mousemask(_WHEEL_UP | _WHEEL_DOWN)
-        curses.mouseinterval(0)
-        # 用 SGR 鼠标编码（坐标不设上限）：xterm 老编码超过 ~223 列就把坐标编成乱码，
-        # curses 认不出、逐字节当按键派发——数字 0 关掉事项、m 弹出改下一步（12-02）。
-        _term_write(_SGR_MOUSE_ON)
-    except curses.error:
-        pass   # 无真实终端（测试替身）或终端不支持鼠标：键盘照常可用
+    # 默认不捕获鼠标：界面上的字能直接拖选复制（12-03）。滚轮交给终端——在全屏界面里
+    # 终端（及按 docs/config.md 配好的 tmux）会把滚轮变成上下方向键，列表和面板照样能滚。
+    # ui.mouse = "wheel" 才自己接滚轮（能按指针位置分栏滚动，代价是拖选要按住修饰键）。
+    capture = mouse_capture(cfg)
+    if capture:
+        try:
+            curses.mousemask(_WHEEL_UP | _WHEEL_DOWN)
+            curses.mouseinterval(0)
+            # 用 SGR 鼠标编码（坐标不设上限）：xterm 老编码超过 ~223 列就把坐标编成乱码，
+            # curses 认不出、逐字节当按键派发——数字 0 关掉事项、m 弹出改下一步（12-02）。
+            _term_write(_SGR_MOUSE_ON)
+        except curses.error:
+            pass   # 无真实终端（测试替身）或终端不支持鼠标：键盘照常可用
     timeout = loop_timeout()
     if timeout == -1:
         timeout = IDLE_POLL_MS
@@ -2525,7 +2536,8 @@ def run(stdscr, store: Store, conn, cfg: dict[str, Any] | None = None) -> None:
     try:
         _run_loop(stdscr, app, timeout, need_draw)
     finally:
-        _term_write(_SGR_MOUSE_OFF)
+        if capture:
+            _term_write(_SGR_MOUSE_OFF)
 
 
 def _run_loop(stdscr, app: "App", timeout: int, need_draw: bool) -> None:

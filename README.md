@@ -100,8 +100,9 @@ dbox                      # 进终端界面（等同 dbox tui）
 列表行右侧只显示最强的一个状态：`★ 待确认` > `✗ 执行失败` > `● 新报告` > `↩ 对方回了` > `执行中` >
 `… 等对方`。agent 是 Claude 时，转圈用 Claude 的星形动画。
 
-触摸板/滚轮：指针在右栏就滚右栏，在列表上就移动选中；页头和分类栏上滚动不起作用。要在终端里选中
-复制文字，按住 Option（iTerm）或 Shift 再拖。
+界面上的字可以直接拖选复制：dbox 默认不接管鼠标。触摸板/滚轮由终端转成上下方向键——列表里移动选中，
+决策面板和报告里上下滚动。在 tmux 里用需要加一条滚轮绑定，见 [docs/config.md](docs/config.md#ui)。
+想要「指针在哪栏就滚哪栏」，设 `ui.mouse = "wheel"`，代价是拖选要按住 Option（iTerm）或 Shift。
 
 启动画面（`DBOX_NO_SPLASH=1` 可跳过）：
 
@@ -239,8 +240,9 @@ python scripts/migrate_legacy.py --from ~/claude-sessions/decision-box --to ~/.l
 地方。界面设计说明见 [docs/design-v6.md](docs/design-v6.md)（按
 [CLI 设计指南](https://sunbk201.github.io/cli-guidelines-zh/) 做的取舍）。
 
-**滚动触摸板会不会误触按键？** 不会。dbox 用 SGR 鼠标编码（列数不设上限），滚轮信号整串读取，认得出的
-滚动照办，其余字节丢掉，不会被当成按键；输入框里按 Esc 随时取消。
+**滚动触摸板会不会误触按键？** 不会。默认 dbox 不接管鼠标，滚轮到它这里只是上下方向键；设了
+`ui.mouse = "wheel"` 时用 SGR 鼠标编码（列数不设上限），滚轮信号整串读取，认得出的滚动照办，其余字节丢掉，
+不会被当成按键；输入框里按 Esc 随时取消。
 
 **支持 Slack/Telegram 吗？** 现在只有 Lark；`dbox/notify/base.py` 留了通知通道接口，但没有别的实现。
 
@@ -344,8 +346,9 @@ run the selected option inside it · `1`–`9` pick an action · `i` type your o
 `d`/`w`/`s`/`t` done / waiting / snooze / back to me · `0` close (sends nothing) · `x` archive ·
 `m`/`p`/`e` next step / priority / due · `a` add · `o` open links · `g` regenerate options ·
 `v` expand · `h`/`l` focus list / detail · `u` refresh · `b` hosted mode · `B` full hosted mode (decides for you) · `Tab` or `[` `]` switch tab ·
-`/` search · `?` help · `q` quit. Letters are case-insensitive except `B`; the trackpad scrolls the pane under
-the pointer.
+`/` search · `?` help · `q` quit. Letters are case-insensitive except `B`. Text on screen can be selected and
+copied: dbox leaves the mouse to the terminal, which turns the trackpad into arrow keys (inside tmux, add the
+wheel binding from docs/config.md). Set `ui.mouse = "wheel"` to scroll the pane under the pointer instead.
 
 Env vars: `DBOX_LANG=en`, `DBOX_THEME=color`, `DBOX_NO_ANIM=1`, `DBOX_ASCII=1` or `TERM=dumb`,
 `NO_COLOR`, `DBOX_NO_SPLASH=1`.

@@ -155,7 +155,20 @@ GitHub PR watcher（`dbox/watchers/github_pr.py`）用的 CLI 配置。
 |---|---|---|
 | `ui.identity` | `""` | 仪表头右下角身份文字；留空表示自动取 `用户 · 主机`，填 `"-"` 表示留空不显示 |
 | `ui.refresh_interval` | `300` | 刷新间隔（秒），仅用于仪表头倒计时显示 |
+| `ui.mouse` | `"select"` | `"select"`：不接管鼠标，界面文字能直接拖选复制，滚轮由终端转成上下方向键，默认；`"wheel"`：dbox 自己接滚轮，指针在哪栏滚哪栏，拖选要按住 Option/Shift |
 | `ui.theme` | `"mono"` | `"mono"`：只用黑白灰（终端底色与字色、一档灰、反白选中），默认；`"color"`：彩色强调。环境变量 `DBOX_THEME` 优先 |
+
+### 在 tmux 里滚动
+
+tmux 开了 `mouse on` 时，全屏程序不接管鼠标，滚轮默认什么都不做。在 `~/.tmux.conf` 加下面两行，
+让滚轮在这种程序里变成上下方向键（接管了鼠标的程序、复制模式照旧），然后 `tmux source ~/.tmux.conf`：
+
+```tmux
+bind -n WheelUpPane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send -M } { if -F "#{alternate_on}" { send -N 3 Up } { copy-mode -e } }
+bind -n WheelDownPane if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send -M } { if -F "#{alternate_on}" { send -N 3 Down } }
+```
+
+拖选由 tmux 处理，松手即复制；要进系统剪贴板，tmux 需 `set -g set-clipboard on`（或 `external`）且终端支持 OSC 52。
 
 ## `[shot]`
 
