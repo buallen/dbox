@@ -26,7 +26,9 @@ class KeyBinding:
 # cases different jobs, Kan chose: r/R = 回复 (the report is read in the
 # decision panel, opened with Enter); n/N (记一笔 / 下条新动静) are gone; J/K
 # paging became PgDn/PgUp. New keys only take letters the legacy TUI left free:
-# `0` (close, the Lark card's 0) and `c` (drop a typed decision).
+# `0` (close, the Lark card's 0) and `c` (drop a typed decision). The one
+# exception to case-insensitivity is `B` (12-03): `b` = hosted mode that only
+# tidies up, `B` = full hosted mode that decides and acts on Kan's behalf.
 KEYS: tuple[KeyBinding, ...] = (
     KeyBinding("↵", tr("决策", "decide"), "open_decision", ("list",)),
     KeyBinding("↵", tr("执行", "run"), "confirm_option", ("decision",)),
@@ -49,6 +51,7 @@ KEYS: tuple[KeyBinding, ...] = (
     KeyBinding("v", tr("展开", "expand"), "toggle_expand", ("list",)),
     KeyBinding("u", tr("刷新", "refresh"), "refresh", ("list", "decision", "report")),
     KeyBinding("b", tr("托管", "hosted"), "toggle_hosted", ("list", "decision")),
+    KeyBinding("B", tr("全权托管", "full hosted"), "toggle_hosted_full", ("list", "decision")),
     KeyBinding("Tab", tr("分类", "tab"), "next_tab", ("list",)),
     KeyBinding("/", tr("搜索", "search"), "search", ("list",)),
     KeyBinding("?", tr("帮助", "help"), "help", ("list", "decision", "report")),
@@ -60,7 +63,7 @@ KEYS: tuple[KeyBinding, ...] = (
 # verbs; everything else is in `?` help. Same order as above.
 KEYBAR: dict[str, tuple[str, ...]] = {
     "list": ("open_decision", "choose_option", "freeform", "reply", "mark_done", "mark_waiting",
-             "snooze", "close_item", "refresh", "toggle_hosted", "next_tab", "search", "help", "quit"),
+             "snooze", "close_item", "refresh", "toggle_hosted", "toggle_hosted_full", "next_tab", "search", "help", "quit"),
     "decision": ("confirm_option", "choose_option", "freeform", "reply", "close_item",
                  "discard_decision", "generate_options", "refresh", "help", "back"),
     "report": ("help", "back", "quit"),
@@ -91,6 +94,7 @@ _DISPATCH: dict[str, dict[str, str]] = {
         "v": "toggle_expand",
         "u": "refresh",
         "b": "toggle_hosted",
+        "B": "toggle_hosted_full",
         "\t": "next_tab",
         "]": "next_tab",
         "KEY_BTAB": "prev_tab",
@@ -127,6 +131,7 @@ _DISPATCH: dict[str, dict[str, str]] = {
         "r": "reply",
         "u": "refresh",
         "b": "toggle_hosted",
+        "B": "toggle_hosted_full",
         "?": "help",
         "q": "quit",
         "\x1b": "back",
@@ -164,9 +169,16 @@ _DISPATCH: dict[str, dict[str, str]] = {
 }
 
 
+# Keys whose upper case is a different command from the lower case.
+CASE_SENSITIVE = frozenset({"B"})
+
+
 def normalize(key: str) -> str:
-    """Letters are case-insensitive: `D` == `d`. Everything else (digits,
-    punctuation, named keys like KEY_UP) passes through unchanged."""
+    """Letters are case-insensitive: `D` == `d`, except `CASE_SENSITIVE` ones.
+    Everything else (digits, punctuation, named keys like KEY_UP) passes
+    through unchanged."""
+    if key in CASE_SENSITIVE:
+        return key
     return key.lower() if len(key) == 1 and key.isascii() and key.isalpha() else key
 
 

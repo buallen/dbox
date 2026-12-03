@@ -435,6 +435,8 @@ class HeaderStats:
     notify_via: str = ""
     # 托管模式开始时间（HH:MM 之类），空 = 没在托管
     hosted: str = ""
+    # 托管档位：safe = b（只整理）/ full = B（替你拍板并执行）
+    hosted_level: str = ""
     watch_points: int = 0
     last_refresh: str = ""
     countdown: int = 0
@@ -750,10 +752,14 @@ def header_lines(stats: HeaderStats, now: float | None = None) -> tuple[tuple[st
                tr(f"新报告 {stats.new_report}", f"new reports {stats.new_report}") if stats.new_report else "",
                tr(f"执行失败 {stats.failed}", f"failed {stats.failed}") if stats.failed else ""]
     if stats.hosted:
-        agent = tr(f"托管中 · 自 {stats.hosted} 起  ·  {agent}", f"Hosted · since {stats.hosted}  ·  {agent}")
+        agent = f"{_hosted_name(stats)} · " + tr(f"自 {stats.hosted} 起  ·  {agent}", f"since {stats.hosted}  ·  {agent}")
     left = "  ·  ".join(x for x in [agent, *waiting] if x)
     right = tr(f"刷新 {stats.last_refresh}  ·  {stats.clock}", f"refreshed {stats.last_refresh}  ·  {stats.clock}")
     return ((left, right),)
+
+
+def _hosted_name(stats: HeaderStats) -> str:
+    return tr("全权托管 B", "Full hosted") if stats.hosted_level == "full" else tr("托管中", "Hosted")
 
 
 def about_lines(stats: HeaderStats) -> list[str]:
@@ -780,7 +786,8 @@ def header_block(stats: HeaderStats, now: float | None = None) -> list[tuple[str
     if stats.countdown:
         fresh += tr(f"  ·  {theme.glyph('refresh')} {stats.countdown // 60} 分钟后再刷", f"  ·  {theme.glyph('refresh')} next refresh in {stats.countdown // 60} min")
     if stats.hosted:
-        agent = tr(f"托管中 · 自 {stats.hosted} 起（b 关闭）  ·  {agent}", f"Hosted · since {stats.hosted} (b to stop)  ·  {agent}")
+        key = "B" if stats.hosted_level == "full" else "b"
+        agent = f"{_hosted_name(stats)} · " + tr(f"自 {stats.hosted} 起（{key} 关闭）  ·  {agent}", f"since {stats.hosted} ({key} to stop)  ·  {agent}")
     return [("agent", agent), (tr("等你", "waits"), waiting),
             (tr("今日", "today"), tr(f"{stats.spark}  {stats.actions_today} 动作 · {stats.decisions_today} 决策", f"{stats.spark}  {stats.actions_today} actions · {stats.decisions_today} decisions")),
             (tr("数据", "data"), fresh)]
@@ -1362,6 +1369,7 @@ class App:
         self._interpret_gen: dict[str, int] = {}
         self.report_scroll = 0
         self.hosted_since = ""       # 托管模式开始时间；空 = 没在托管
+        self.hosted_level = ""       # safe = b / full = B；空 = 没在托管
         self._hosted_epoch = 0       # 每次按 b 加一；启动时的状态查询晚到就作废
         self.summary_lines: list[str] = []
         self.focus = "list"          # h/l：j/k 移动列表，还是滚动右边详情
@@ -1404,7 +1412,8 @@ class App:
                      for r in self.rows]
         self.stats = collect_stats(self.rows, self.conn, self.cfg,
                                    self.store.load().get("last_refresh"))
-        self.stats = replace(self.stats, hosted=(getattr(self, "hosted_since", "") or "")[5:16])
+        self.stats = replace(self.stats, hosted=(getattr(self, "hosted_since", "") or "")[5:16],
+                             hosted_level=getattr(self, "hosted_level", "") or "")
         self.ticker = build_ticker(self.rows, self.conn, self.stats)
         self._signature = self._data_signature()
         if anchor is None:
@@ -1937,7 +1946,11 @@ class App:
         else:
             self.decision_off += DECISION_STEP
 
-    # -- 托管模式（b）：打开后 agent 在你下班时自动处理能安全代办的事 --
+    # -- 托管模式：b 只整理（记笔记、改状态、暂缓、派只读核实）；B 在此之上替你拍板并执行 --
+
+    def _take_hosted(self, reply: dict) -> None:
+        self.hosted_since = reply.get("since") or ("?" if reply.get("on") else "")
+        self.hosted_level = (reply.get("level") or "safe") if reply.get("on") else ""
 
     def _query_hosted(self) -> None:
         epoch = self._hosted_epoch
@@ -1946,28 +1959,43 @@ class App:
         except Exception:  # noqa: BLE001 - 查不到就当没开，不影响使用
             return
         if epoch != self._hosted_epoch:
-            return      # 查询期间用户已经按 b 切换过：以切换结果为准，不拿旧状态覆盖
-        self.hosted_since = reply.get("since") or ("?" if reply.get("on") else "")
+            return      # 查询期间用户已经按 b/B 切换过：以切换结果为准，不拿旧状态覆盖
+        self._take_hosted(reply)
         self._dirty = True
 
-    def toggle_hosted(self) -> None:
+    def toggle_hosted_full(self) -> None:
+        self.toggle_hosted("full")
+
+    def toggle_hosted(self, level: str = "safe") -> None:
+        """按同一档的键 = 关闭；没托管 = 按这一档打开；开着另一档 = 换到这一档。"""
         if not engine_mod.enabled(self.cfg):
             self.message = tr("托管模式需要配置执行引擎（[engine] cmd）", "hosted mode needs an execution engine ([engine] cmd)")
             return
-        turn_on = not self.hosted_since
+        current = (self.hosted_level or "safe") if self.hosted_since else ""
+        turn_off = current == level
+        payload = {"on": False} if turn_off else ({"on": True, "level": "full"} if level == "full" else {"on": True})
         self._hosted_epoch += 1
 
         def work() -> str:
-            reply = engine_mod.call(self.cfg, "autopilot", {"on": turn_on}, timeout=60)
+            reply = engine_mod.call(self.cfg, "autopilot", payload, timeout=60)
             if not reply.get("ok"):
                 return tr(f"✗ 托管没有切换：{reply.get('message')}", f"✗ hosted mode not switched: {reply.get('message')}")
-            self.hosted_since = reply.get("since") or ("?" if reply.get("on") else "")
+            self._take_hosted(reply)
             if not reply.get("on") and reply.get("summary"):
                 self.summary_lines = list(reply["summary"])
                 self.mode = "summary"
-            return ("● " if reply.get("on") else "✓ ") + (reply.get("message") or "")
+            note = ""
+            if level == "full" and reply.get("on") and reply.get("level") != "full":
+                note = tr("（执行引擎不支持全权托管，开的是 b）", " (the engine has no full hosted mode; b is on)")
+            return ("● " if reply.get("on") else "✓ ") + (reply.get("message") or "") + note
 
-        self._in_background("~", tr("正在打开托管…", "Turning hosted mode on…") if turn_on else tr("正在关闭托管、汇总这段时间做了什么…", "Turning hosted mode off and summarising what happened…"), work)
+        if turn_off:
+            busy = tr("正在关闭托管、汇总这段时间做了什么…", "Turning hosted mode off and summarising what happened…")
+        elif level == "full":
+            busy = tr("正在打开全权托管 B…", "Turning full hosted mode on…")
+        else:
+            busy = tr("正在打开托管…", "Turning hosted mode on…")
+        self._in_background("~", busy, work)
 
     def _leave_busy_panel(self, down: bool) -> bool:
         """面板里这一项正在后台处理（只显示转圈）时，j/k/方向键直接回列表并移动。"""
@@ -2231,7 +2259,7 @@ _HELP_GROUPS = (
     (tr("改状态", "Status"), ("mark_done", "mark_waiting", "snooze", "restore", "toggle_archive")),
     (tr("编辑", "Edit"), ("set_next", "set_priority", "set_due", "add_item", "open_links", "generate_options",
               "discard_decision")),
-    (tr("查看与导航", "View and navigate"), ("next_tab", "search", "toggle_expand", "refresh", "toggle_hosted", "help", "back", "quit")),
+    (tr("查看与导航", "View and navigate"), ("next_tab", "search", "toggle_expand", "refresh", "toggle_hosted", "toggle_hosted_full", "help", "back", "quit")),
 )
 
 

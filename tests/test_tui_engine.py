@@ -30,6 +30,7 @@ if mode == "fail":
 if verb == "autopilot":
     on = payload.get("on")
     out = {{"ok": True, "on": bool(on), "since": "2026-12-02 19:02" if on else "",
+           "level": payload.get("level", "safe") if on else "",
            "message": "托管已打开" if on else "托管已关闭：做了 1 件"}}
     if on is False:
         out["summary"] = ["托管 19:02 → 08:30：看了 3 次，做了 1 件", "  做了  D01  记一笔"]
@@ -196,7 +197,8 @@ def test_keys_follow_the_legacy_tui_and_ignore_case():
         assert keys.handler_for("list", key.upper()) == handler, key.upper()   # 大小写同一个动作
     assert keys.handler_for("list", "n") is None and keys.handler_for("list", "N") is None
     bar = keys.keybar("list", 400)
-    assert not any(c.isupper() for c in bar if c.isascii() and c.isalpha() and c not in "Tab")
+    # 唯一的大写键是 B（全权托管，12-03 起与 b 区分）
+    assert not any(c.isupper() for c in bar if c.isascii() and c.isalpha() and c not in "TabB")
 
 
 def test_long_report_scrolls_instead_of_being_cut(tmp_path, monkeypatch):
@@ -591,7 +593,46 @@ def test_b_toggles_hosted_mode_and_shows_what_happened(tmp_path, monkeypatch, en
     assert app.hosted_since == ""
     app.back()
     assert app.mode == "list" and app.summary_lines == []
-    assert keys.handler_for("list", "b") == "toggle_hosted" and keys.handler_for("list", "B") == "toggle_hosted"
+    assert keys.handler_for("list", "b") == "toggle_hosted"
+
+
+def test_capital_b_is_full_hosted_and_switches_tiers(tmp_path, monkeypatch, engine):
+    assert keys.handler_for("list", "B") == "toggle_hosted_full"
+    assert keys.handler_for("decision", "B") == "toggle_hosted_full"
+    assert keys.handler_for("list", "D") == "mark_done"          # 其余字母仍不分大小写
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [])
+    app.toggle_hosted_full()                                     # B：没托管 → 打开全权
+    _settle(app)
+    assert engine["calls"]()[-1] == {"verb": "autopilot", "payload": {"on": True, "level": "full"}}
+    assert app.hosted_level == "full" and app.stats.hosted_level == "full"
+    (left, _), = app_mod.header_lines(app.stats, now=0.0)
+    assert left.startswith("全权托管 B · 自 12-02 19:02 起")
+    assert dict(app_mod.header_block(app.stats, now=0.0))["agent"].startswith("全权托管 B · 自 12-02 19:02 起（B 关闭）")
+    app.toggle_hosted()                                          # 开着 B 按 b → 换成 b，不关闭
+    _settle(app)
+    assert engine["calls"]()[-1] == {"verb": "autopilot", "payload": {"on": True}}
+    assert app.hosted_level == "safe" and app.hosted_since
+    app.toggle_hosted_full()                                     # 再按 B → 换回全权
+    _settle(app)
+    app.toggle_hosted_full()                                     # 同档再按 → 关闭
+    _settle(app)
+    assert engine["calls"]()[-1] == {"verb": "autopilot", "payload": {"on": False}}
+    assert app.hosted_since == "" and app.hosted_level == "" and app.mode == "summary"
+
+
+def test_full_hosted_on_an_engine_without_levels_says_so(tmp_path, monkeypatch, engine):
+    app, _ = _app(tmp_path, monkeypatch, engine["cfg"], [])
+    real_call = engine_mod.call
+
+    def old_engine(cfg, verb, payload, **kw):
+        reply = real_call(cfg, verb, payload, **kw)
+        reply.pop("level", None)
+        return reply
+
+    monkeypatch.setattr(engine_mod, "call", old_engine)
+    app.toggle_hosted_full()
+    _settle(app)
+    assert app.hosted_level == "safe" and "不支持全权托管" in app.message
 
 
 def test_ui_speaks_english_with_dbox_lang_en(tmp_path, monkeypatch):

@@ -13,7 +13,7 @@
 - **agent 出选项**：每件事最多 3 个选项，第 1 项推荐，每项一行理由；选中项下面逐条列出「将执行」。agent 执行完以后，执行前出的旧选项会自动按新报告重出。
 - **按 CLI 设计指南做的终端界面**：只依赖标准库 `curses`；默认黑白灰（终端底色、一档灰、加粗、反白），状态都写成文字、不靠颜色；右栏是时间线（`◆` 要你处理、`◇` 信息），长文按句拆成条目。最小 70×14。
 - **不把人困住**：让 agent 出选项、把你写的话落成动作都在后台跑，发起后马上回到列表，行上显示「处理中」，好了再提示。
-- **托管模式**：下班前按 `b`，agent 接手能安全代办的事（记一笔、改下一步/截止/状态、暂缓、派只读核实），不替你回复或发消息；回来关掉时列出这段时间做了什么。
+- **托管模式**：下班前按 `b`，agent 接手能安全代办的事（记一笔、改下一步/截止/状态、暂缓、派只读核实），不替你回复或发消息；按 `B` 是全权托管，agent 还会在已出好的选项里替你拍板并执行。回来关掉时列出这段时间做了什么。
 - **Lark 版（可选）**：把「需要你决定」的事推成卡片，手机上点按钮或直接回数字就能定，`0` 永远是关闭此项。
 - **数据在本地**：`items.json` + `agent.db`；密钥只配「一条取密钥的命令」，不落明文。也可以只把 dbox 当界面，接你已有的后端（见「执行引擎」）。
 
@@ -91,6 +91,7 @@ dbox                      # 进终端界面（等同 dbox tui）
 | `v` | 展开背景、链接、处理记录；`l` 把焦点移到右边滚动，`h` 回列表 |
 | `u` | 立刻刷新 |
 | `b` | 托管模式开关：打开后 agent 每小时（夜里也跑）自动处理能安全代办的事——记一笔、改下一步/截止/状态、暂缓、派只读核实，不替你回复或发消息；关闭时列出这段时间做了什么（需要配置 [`[engine]`](docs/config.md)） |
+| `B` | 全权托管开关（唯一区分大小写的键）：在 `b` 之上，agent 判断你会毫不犹豫选哪个选项就直接执行（回复、派 agent 都算）；开着一档时按另一档的键是换档 |
 | `Tab` / `[` `]` | 切换分类 |
 | `/` | 搜索 |
 | `?` | 帮助（含例子和版本、模型池等关于信息） |
@@ -119,7 +120,14 @@ dbox                      # 进终端界面（等同 dbox tui）
 「轮到我」里等你回来。回来再按 `b` 关掉，整屏列出这段时间「做了什么 / 核实了什么 / 留给你什么」，
 每件事的处理记录里有详情。
 
-托管靠执行引擎落地（见下一节），没配引擎时按 `b` 会提示。
+按 `B` 是**全权托管**，页头显示「全权托管 B · 自 HH:MM 起」。在 `b` 的基础上，对「轮到我」且选项与
+现状一致的事项，agent 判断你在场会不会毫不犹豫地选其中一个，会就原样执行那个选项（以你的身份回复、派
+agent 去做都算），否则留给你。以下情况一律留给你：最后一条消息是你发的（再发就是催人）、要做承诺或
+权衡方案、回复到外部群或别的事项的话题、带附件、把优先级提到 P0、删生产数据/改权限/合别人的 PR、拿不准。
+开着一档时按另一档的键是换档，按同一档的键是关闭。全权托管每轮做了事会在 Lark 私聊推一条小结；随时
+回「托管」（或「托管 3h」）查看这段时间做了什么。
+
+托管靠执行引擎落地（见下一节），没配引擎时按 `b`/`B` 会提示；引擎不支持全权档时按 `B` 开的是 `b`。
 
 ## 执行引擎：只把 dbox 当界面
 
@@ -335,8 +343,8 @@ run the selected option inside it · `1`–`9` pick an action · `i` type your o
 "★ pending" until you confirm; `c` drops it) · `r` reply (previewed first, sent on Enter) ·
 `d`/`w`/`s`/`t` done / waiting / snooze / back to me · `0` close (sends nothing) · `x` archive ·
 `m`/`p`/`e` next step / priority / due · `a` add · `o` open links · `g` regenerate options ·
-`v` expand · `h`/`l` focus list / detail · `u` refresh · `b` hosted mode · `Tab` or `[` `]` switch tab ·
-`/` search · `?` help · `q` quit. Letters are case-insensitive; the trackpad scrolls the pane under
+`v` expand · `h`/`l` focus list / detail · `u` refresh · `b` hosted mode · `B` full hosted mode (decides for you) · `Tab` or `[` `]` switch tab ·
+`/` search · `?` help · `q` quit. Letters are case-insensitive except `B`; the trackpad scrolls the pane under
 the pointer.
 
 Env vars: `DBOX_LANG=en`, `DBOX_THEME=color`, `DBOX_NO_ANIM=1`, `DBOX_ASCII=1` or `TERM=dumb`,

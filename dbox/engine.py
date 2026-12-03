@@ -17,10 +17,14 @@ Verbs and payloads:
     interpret  {"item_id", "text"}               -> reply has "options"
     refresh    {"item_id"?}                      (may return before it ends)
     add        {"title"}                         -> message names the new id
-    autopilot  {} query / {"on": bool} switch    -> "on", "since", and on
-                                                    switching off a "summary"
-                                                    (list of lines) of what the
-                                                    agent did meanwhile
+    autopilot  {} query / {"on": bool, "level"?} -> "on", "since", "level",
+                                                    and on switching off a
+                                                    "summary" (list of lines)
+                                                    of what the agent did
+               "level": "safe" (default, b: tidy up only) or "full" (B: also
+               pick and run options on the user's behalf). Switching on with
+               the other level while on changes level. An engine without
+               levels may ignore it and omit "level" from the reply.
 
 Every reply is `{"ok": bool, "message": str, ...}`. Only the last non-empty
 stdout line is parsed, so an engine may print progress lines before it.
