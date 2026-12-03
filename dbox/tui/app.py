@@ -21,6 +21,7 @@ import json
 import re
 import socket
 import threading
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1444,9 +1445,24 @@ class App:
                 runs = None
         return (mtime, runs)
 
+    _REAP_EVERY_S = 30.0
+
+    def _reap_dead_runs(self) -> None:
+        """A runner killed by its own timeout never writes its status back;
+        without this its item says 执行中 until something else tidies up."""
+        clock = time.monotonic()
+        if self.conn is None or clock - getattr(self, "_last_reap", -1e9) < self._REAP_EVERY_S:
+            return
+        self._last_reap = clock
+        try:
+            db_mod.reap_dead_runs(self.conn)
+        except sqlite3.OperationalError:
+            pass  # locked or read-only: the next pass retries
+
     def maybe_reload(self) -> bool:
         """Reload when a background refresh, an agent run, the Lark bot or a
         second terminal changed the data. Called by `run()` on idle ticks."""
+        self._reap_dead_runs()
         if self._data_signature() == self._signature:
             return False
         try:

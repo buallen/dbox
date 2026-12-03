@@ -5,7 +5,9 @@ Ported from the table definitions in the legacy `dbox_agent.py` / `dbox_lark.py`
 """
 from __future__ import annotations
 
+import os
 import sqlite3
+import time
 from pathlib import Path
 
 
@@ -102,6 +104,52 @@ def run_status_of(result_status: str) -> tuple[str, str]:
     if text == _RESULT_DONE:
         return RUN_DONE, ""
     return RUN_FAILED, _RESULT_REASONS.get(text, f"agent 返回 {text or '未知状态'}")
+
+
+DEAD_RUN_REASON = "执行进程已经退出却没写回结果（多半是超时被杀或机器休眠），可以按 r 接着做"
+_REAP_GRACE_S = 300
+
+
+def _started_epoch(text: str | None) -> float | None:
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return time.mktime(time.strptime(str(text or ""), fmt))
+        except ValueError:
+            continue
+    return None
+
+
+def reap_dead_runs(conn: sqlite3.Connection, now: float | None = None) -> list[int]:
+    """Marks in-flight runs whose process is gone as failed and returns their ids.
+
+    An external runner that is killed by its own timeout (or by sleep) dies
+    before it can write its status back, so without this the run shows as
+    running forever. Only rows with a `pid` are judged, only after a grace
+    period (the runner may still be starting), and only a definite "no such
+    process" counts: a pid reused by someone else's process is left alone.
+    """
+    now = time.time() if now is None else now
+    clause, params = in_flight_clause()
+    rows = conn.execute(f"SELECT id, pid, started_at FROM runs WHERE {clause} AND pid IS NOT NULL", params).fetchall()
+    dead = []
+    for rid, pid, started in rows:
+        began = _started_epoch(started)
+        if began is None or now - began < _REAP_GRACE_S:
+            continue
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            dead.append(int(rid))
+        except (PermissionError, OverflowError, ValueError):
+            continue
+    if dead:
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
+        conn.executemany(
+            f"UPDATE runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND {clause}",
+            [(RUN_FAILED, stamp, DEAD_RUN_REASON, rid, *params) for rid in dead],
+        )
+        conn.commit()
+    return dead
 
 
 def in_flight_clause(column: str = "status") -> tuple[str, tuple[str, ...]]:

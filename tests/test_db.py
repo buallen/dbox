@@ -111,3 +111,33 @@ def test_connect_uses_wal_so_readers_are_not_blocked_by_a_writer(tmp_path: Path)
     assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert reader.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0  # reads while the write is open
     writer.rollback()
+
+
+def test_reap_dead_runs_fails_only_gone_processes_past_the_grace(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import time
+
+    conn = db.connect(tmp_path)
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    old = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - 3600))
+    fresh = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+    rows = [
+        ("D1", "running", gone.pid, old),       # process gone, long ago -> reaped
+        ("D2", "running", os.getpid(), old),    # still alive -> kept
+        ("D3", "running", gone.pid, fresh),     # just started -> grace period
+        ("D4", "running", None, old),           # no pid (in-process runner) -> kept
+        ("D5", "done", gone.pid, old),          # already finished -> untouched
+    ]
+    conn.executemany("INSERT INTO runs (item_id, instruction, status, pid, started_at) VALUES (?, 'x', ?, ?, ?)", rows)
+    conn.commit()
+
+    dead = db.reap_dead_runs(conn)
+
+    status = dict(conn.execute("SELECT item_id, status FROM runs").fetchall())
+    assert status == {"D1": "failed", "D2": "running", "D3": "running", "D4": "running", "D5": "done"}
+    assert len(dead) == 1
+    error, finished = conn.execute("SELECT error, finished_at FROM runs WHERE item_id = 'D1'").fetchone()
+    assert error == db.DEAD_RUN_REASON and finished
+    assert db.reap_dead_runs(conn) == []
