@@ -269,6 +269,12 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
                 options_at=(latest or {}).get("created_at") or "",
             )
         )
+    # Stable sorts keep the store order for exact ties. The second pass makes
+    # priority the primary key without reversing the recency within each group.
+    oldest = datetime.min.replace(tzinfo=_TZ)
+    rows.sort(key=lambda row: _parse_ts(row.item.changed_at or row.item.created) or oldest, reverse=True)
+    priority_order = {"P0": 0, "P1": 1, "P2": 2}
+    rows.sort(key=lambda row: priority_order.get(row.item.priority, len(priority_order)))
     return rows
 
 

@@ -301,6 +301,17 @@ def test_main_screen_is_really_painted_after_the_splash(
     assert "Traceback" not in session.text()
 
 
+def test_main_screen_orders_items_by_priority_then_update(tui) -> None:
+    session = tui(120, 42)
+    session.wait_for("按任意键进入")
+    after_splash = session.mark()
+    session.send(" ")
+    session.wait_for("轮到我", since=after_splash)
+    rows = re.findall(r"\bP[0-2] D\d{2,3}\b", session.text(since=after_splash))
+    assert rows[:6] == ["P0 D01", "P1 D02", "P1 D06", "P1 D03", "P2 D05", "P2 D04"]
+    assert session.quit() == 0
+
+
 @pytest.mark.parametrize("cols,rows,splash_marker,full_layout", SIZES)
 def test_documented_key_walk_never_crashes(
     tui, cols: int, rows: int, splash_marker: str, full_layout: bool
