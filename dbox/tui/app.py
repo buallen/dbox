@@ -535,6 +535,21 @@ def _paint_page(win) -> None:
         bkgd(" ", theme.THEME.base())
 
 
+def last_exec_failure(item: Any) -> tuple[str, str] | None:
+    """(时间, 原因)：最近一次执行选项失败、且之后你没再处理过；否则 None。
+    引擎失败时在历史里记「执行失败（<界面>）：<选项>：<原因>」。"""
+    for h in reversed(getattr(item, "history", None) or []):
+        if not isinstance(h, dict):
+            continue
+        note = str(h.get("note") or "")
+        if note.startswith("执行失败"):
+            why = note.split("：", 2)[-1] if note.count("：") >= 2 else note
+            return str(h.get("at") or ""), why
+        if str(h.get("by") or "").lower() in bucket_mod.ME_ACTORS:
+            return None
+    return None
+
+
 def _wrap(text: str, width: int, max_lines: int = 12) -> list[str]:
     """按显示列宽折行（CJK 不切半字），保留原文换行；超过 max_lines 时末行补「…」。"""
     width = max(width, 4)
@@ -1160,6 +1175,13 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
         rows.append((line if k == 0 else f"  {line}", curses.A_BOLD))
     rows.append((tr(f"│ {'回车执行 · c 丢掉 · Esc 先放着' if origin else '回车执行 · j/k 换 · Esc 返回'}", f"│ {'Enter runs · c drops · Esc keeps it' if origin else 'Enter runs · j/k switch · Esc back'}"), dim))
     rows.append(bar)
+    failed = last_exec_failure(vm.item)
+    if failed:
+        # 执行失败只在状态行闪一下，看着像「没反应」；放在选项上面，重选前就知道上次为什么没成（12-09）
+        at, why = failed
+        for k, line in enumerate(_wrap(tr(f"✗ {at[5:]} 上次执行没成功：{why}", f"✗ {at[5:]} last run of an option failed: {why}"), iw - 2, 3)):
+            rows.append((f"│ {line}" if k == 0 else f"│   {line}", theme.THEME.attr("error", bold=k == 0)))
+        rows.append(bar)
     for i, opt in enumerate(options):
         chosen = i == sel
         dot = "●" if chosen else "○"

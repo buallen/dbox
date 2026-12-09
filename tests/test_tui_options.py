@@ -163,3 +163,15 @@ def test_confirming_a_typed_decision_retires_the_older_ones_for_that_item(conn) 
     pending = db_mod.pending_interprets(conn)
     assert "D01" not in pending
     assert pending["D02"]["text"] == "别的事项"          # 别的事项不受影响
+
+
+def test_last_exec_failure_shows_until_you_act_again():
+    from types import SimpleNamespace
+    from dbox.tui.app import last_exec_failure
+    hist = [{"at": "2026-12-09 17:35", "by": "agent", "note": "自动更新"},
+            {"at": "2026-12-09 17:49", "by": "dbox", "note": "执行失败（终端新版）：简短回 Dave：网页版发送出错：超时"},
+            {"at": "2026-12-09 17:49", "by": "dbox", "note": "等对方 → 轮到我：选项没执行成功，要你处理"}]
+    assert last_exec_failure(SimpleNamespace(history=hist)) == ("2026-12-09 17:49", "网页版发送出错：超时")
+    hist.append({"at": "2026-12-09 18:00", "by": "kan", "note": "采纳决策（终端新版）：x"})
+    assert last_exec_failure(SimpleNamespace(history=hist)) is None
+    assert last_exec_failure(SimpleNamespace(history=[])) is None
