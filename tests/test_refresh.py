@@ -157,3 +157,56 @@ def test_non_dry_run_persists(tmp_path: Path, monkeypatch) -> None:
     reloaded = store.load(force=True)
     assert "lark_chat:oc_1||" in reloaded["items"][0]["watch_state"]
     assert reloaded["last_refresh"] is not None
+
+
+def _two_step(monkeypatch, second_time: str = "2026-12-01T10:00:00") -> None:
+    calls = {"n": 0}
+
+    def fake(args, timeout=60):
+        calls["n"] += 1
+        payload = _lark_payload("m1" if calls["n"] == 1 else "m2")
+        payload["data"]["messages"][0]["create_time"] = second_time
+        return json.dumps(payload), None
+
+    monkeypatch.setattr(base, "run_command", fake)
+
+
+def test_manual_snooze_wakes_on_any_new_reply(monkeypatch) -> None:
+    _two_step(monkeypatch)
+    item = Item(id="D1", title="t", status="snoozed", watch=[Watch(type="lark_chat", extra={"chat": "oc_1"})])
+    item.extra["snooze_until"] = "2026-12-20 10:00"   # snoozed by you, not by the bot
+    refresh_mod.refresh_items([item], _config())
+    refresh_mod.refresh_items([item], _config())
+    assert item.status == "todo"
+    assert "snooze_until" not in item.extra
+    assert item.history[-1]["note"].endswith("暂缓 → 轮到我")
+
+
+def test_reply_you_had_seen_when_you_last_acted_does_not_wake(monkeypatch) -> None:
+    for status in ("waiting", "snoozed"):
+        _two_step(monkeypatch, second_time="2026-12-01T10:00:00")
+        item = Item(id="D1", title="t", status=status, watch=[Watch(type="lark_chat", extra={"chat": "oc_1"})])
+        item.history.append({"at": "2026-12-01 11:00:00", "by": "kan", "note": "snoozed"})
+        refresh_mod.refresh_items([item], _config())
+        refresh_mod.refresh_items([item], _config())
+        assert item.status == status, status
+        assert item.unread is True  # still flagged as changed, just not moved
+
+
+def test_reply_after_you_last_acted_wakes(monkeypatch) -> None:
+    _two_step(monkeypatch, second_time="2026-12-01T12:00:00")
+    item = Item(id="D1", title="t", status="waiting", watch=[Watch(type="lark_chat", extra={"chat": "oc_1"})])
+    item.history.append({"at": "2026-12-01 11:00:00", "by": "tui", "note": "waiting"})
+    refresh_mod.refresh_items([item], _config())
+    refresh_mod.refresh_items([item], _config())
+    assert item.status == "todo"
+    assert item.history[-1]["note"].endswith("等对方 → 轮到我")
+
+
+def test_todo_item_status_is_left_alone(monkeypatch) -> None:
+    _two_step(monkeypatch)
+    item = Item(id="D1", title="t", status="todo", watch=[Watch(type="lark_chat", extra={"chat": "oc_1"})])
+    refresh_mod.refresh_items([item], _config())
+    refresh_mod.refresh_items([item], _config())
+    assert item.status == "todo"
+    assert item.history == []

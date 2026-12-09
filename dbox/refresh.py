@@ -14,11 +14,29 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import watchers
+from .bucket import ME_ACTORS
 from .models import Item
 from .store import Store
 
 _TZ = timezone(timedelta(hours=8))
 _DONE_STATUSES = ("done", "archived")
+_WAKE_STATUSES = ("waiting", "snoozed")
+
+
+def _is_mine(msg: dict[str, Any]) -> bool:
+    # watchers flag your own messages with `mine`; stored legacy data uses `kan` / `me`
+    return bool(msg.get("mine") or msg.get("me") or msg.get("kan"))
+
+
+def _norm_time(value: Any) -> str:
+    # message times may come as "2026-12-09T14:31:00" or "2026-12-09 14:31"; history uses a space
+    return str(value or "").replace("T", " ")
+
+
+def _my_last_action(item: Item) -> str:
+    """When you last did something to `item` yourself (history entries by you)."""
+    return max((_norm_time(h.get("at")) for h in item.history
+                if isinstance(h, dict) and str(h.get("by") or "").lower() in ME_ACTORS), default="")
 
 
 def _ts() -> str:
@@ -79,15 +97,21 @@ def _apply_snapshot(item: Item, cache_key: str, watch, snap: watchers.WatchState
     item.changed_at = _ts()
     if item.id not in result.changed_ids:
         result.changed_ids.append(item.id)
-    if not snap.ball_in_my_court:
+    if not snap.ball_in_my_court or item.status not in _WAKE_STATUSES:
         return
-    if item.status == "waiting":
-        item.status = "todo"
-        item.history.append({"at": _ts(), "by": "dbox", "note": f"{label} 有新回复，等对方 → 轮到我"})
-    elif item.status == "snoozed" and item.extra.get("snooze_by") == "bot":
-        item.status = "todo"
-        item.extra.pop("snooze_by", None)
-        item.history.append({"at": _ts(), "by": "dbox", "note": f"{label} 有新回复，撤销 bot 的暂缓 → 轮到我"})
+    # A waiting or snoozed item — whoever snoozed it — comes back to My turn when
+    # the counterpart posts something new. Only a reply you had already seen when
+    # you last acted on the item yourself (closed / snoozed / re-statused it) does
+    # not count; PR / Jira state changes carry no message time and always wake.
+    newest = max((_norm_time(m.get("time")) for m in snap.recent or []
+                  if isinstance(m, dict) and not _is_mine(m)), default="")
+    if newest and newest <= _my_last_action(item):
+        return
+    was = "等对方" if item.status == "waiting" else "暂缓"
+    item.status = "todo"
+    for key in ("snooze_by", "snooze_until"):
+        item.extra.pop(key, None)
+    item.history.append({"at": _ts(), "by": "dbox", "note": f"{label} 有新回复，{was} → 轮到我"})
 
 
 def refresh_items(
