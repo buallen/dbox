@@ -42,3 +42,31 @@ def test_waiting_stays_once_you_acted_after_the_reply():
 
 def test_pending_confirm_is_my_turn():
     assert bucket.bucket_of(_item("waiting", pending_confirm={"label": "x"})) == "todo"
+
+
+def _thread(*msgs):
+    return {"watch_state": {"lark_thread:x": {"recent": list(msgs)}}}
+
+
+def test_own_message_flagged_mine_keeps_waiting():
+    # the Lark / mail / session watchers mark your own messages with `mine`
+    it = _item("waiting", **_thread({"time": "2026-12-09 10:00", "who": "Dave", "mine": False},
+                                    {"time": "2026-12-09 10:05", "who": "me", "mine": True}))
+    assert bucket.unanswered_reply(it) is None
+    assert bucket.bucket_of(it) == "waiting"
+
+
+def test_own_message_flagged_kan_or_me_still_recognised():
+    for flag in ("kan", "me"):
+        it = _item("waiting", **_thread({"time": "2026-12-09 10:00", "who": "Dave"},
+                                        {"time": "2026-12-09 10:05", "who": "me", flag: True}))
+        assert bucket.unanswered_reply(it) is None, flag
+        assert bucket.bucket_of(it) == "waiting", flag
+
+
+def test_their_reply_after_mine_still_pulls_back():
+    for flag in ("mine", "kan", "me"):
+        it = _item("waiting", **_thread({"time": "2026-12-09 10:00", "who": "me", flag: True},
+                                        {"time": "2026-12-09 10:05", "who": "Dave", "mine": False}))
+        assert bucket.unanswered_reply(it)["who"] == "Dave", flag
+        assert bucket.bucket_of(it) == "todo", flag

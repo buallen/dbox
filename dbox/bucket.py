@@ -23,8 +23,9 @@ ME_ACTORS = ("kan", "tui", "user", "me")
 
 
 def _is_me(msg: dict[str, Any]) -> bool:
-    # watchers flag your own messages with `me` (the legacy engine writes `kan`)
-    return bool(msg.get("kan") or msg.get("me"))
+    # the built-in watchers flag your own messages with `mine`; stored data from
+    # older versions uses `me`, and the legacy engine writes `kan`
+    return bool(msg.get("mine") or msg.get("me") or msg.get("kan"))
 
 
 def unanswered_reply(item: dict[str, Any]) -> dict[str, Any] | None:
