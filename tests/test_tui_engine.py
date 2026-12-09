@@ -677,3 +677,14 @@ def test_reload_skips_a_tick_when_the_db_is_locked(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app, "reload", locked)
     assert app.maybe_reload() is False  # no crash; the next idle tick retries
+
+
+def test_running_item_shows_only_under_running_not_my_turn(tmp_path, monkeypatch):
+    app, _ = _app(tmp_path, monkeypatch, {})
+    app.reload()
+    assert "D01" in [r.item.id for r in app_mod.rows_for_tab(app.rows, "todo")]
+    db_mod.start_run(app.conn, "D01", "查一下", started_at="2026-12-09 10:00")
+    app.reload()
+    assert "D01" not in [r.item.id for r in app_mod.rows_for_tab(app.rows, "todo")]
+    assert "D01" in [r.item.id for r in app_mod.rows_for_tab(app.rows, "running")]
+    assert app_mod.tab_counts(app.rows)["todo"] == len(app_mod.rows_for_tab(app.rows, "todo"))

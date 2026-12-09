@@ -287,7 +287,9 @@ def rows_for_tab(rows: list[RowVM], tab: str) -> list[RowVM]:
     if tab == "all":
         return rows
     if tab == "todo":
-        return [r for r in rows if r.item.status == Status.TODO.value or _back_to_me(r)]
+        # agent 正在跑的事项只放「执行中」，不占「轮到我」（12-09 反馈）
+        return [r for r in rows if r.tag != "running"
+                and (r.item.status == Status.TODO.value or _back_to_me(r))]
     if tab == "running":
         return [r for r in rows if r.tag == "running"]
     if tab == "waiting":
