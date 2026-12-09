@@ -1,0 +1,44 @@
+"""dbox/bucket.py — the one rule for which tab an item shows under."""
+from dbox import bucket
+
+
+def _item(status, **kw):
+    return {"id": "D1", "status": status, "history": [], **kw}
+
+
+def _reply(who_is_me, at):
+    return {"watch_state": {"lark_thread:x": {"recent": [{"time": at, "who": "me" if who_is_me else "Dave",
+                                                           "me": who_is_me}]}}}
+
+
+def test_running_wins_over_every_status():
+    for st in ("todo", "waiting", "snoozed", "done"):
+        assert bucket.bucket_of(_item(st), "running") == "running"
+        assert bucket.bucket_of(_item(st), "queued") == "running"
+
+
+def test_plain_statuses():
+    assert bucket.bucket_of(_item("todo")) == "todo"
+    assert bucket.bucket_of(_item("waiting")) == "waiting"
+    assert bucket.bucket_of(_item("snoozed")) == "snoozed"
+    assert bucket.bucket_of(_item("done")) == "ended"
+    assert bucket.bucket_of(_item("archived"), "done") == "ended"
+
+
+def test_waiting_comes_back_when_they_replied_even_after_a_failed_run():
+    it = _item("waiting", **_reply(False, "2026-12-09 10:00"))
+    assert bucket.bucket_of(it, "failed") == "todo"
+    assert bucket.bucket_of(it, "done") == "todo"
+
+
+def test_waiting_stays_once_you_acted_after_the_reply():
+    it = _item("waiting", **_reply(False, "2026-12-09 10:00"))
+    it["history"] = [{"at": "2026-12-09 10:05", "by": "me", "note": "x"}]
+    assert bucket.bucket_of(it) == "waiting"
+    it["history"] = [{"at": "2026-12-09 10:05", "by": "tui", "note": "x"}]
+    assert bucket.bucket_of(it) == "waiting"
+    assert bucket.bucket_of(_item("waiting", **_reply(True, "2026-12-09 10:00"))) == "waiting"
+
+
+def test_pending_confirm_is_my_turn():
+    assert bucket.bucket_of(_item("waiting", pending_confirm={"label": "x"})) == "todo"

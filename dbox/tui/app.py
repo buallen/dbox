@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from .. import bucket as bucket_mod
 from .. import db as db_mod
 from .. import engine as engine_mod
 from ..agents import generate as generate_mod
@@ -65,7 +66,6 @@ TABS: tuple[tuple[str, str], ...] = (
     ("ended", tr("已结束", "Closed")),
     ("all", tr("全部", "All")),
 )
-_ENDED_STATUSES = (Status.DONE.value, Status.ARCHIVED.value)
 
 
 def _now() -> datetime:
@@ -164,6 +164,9 @@ class RowVM:
     # When those options were generated; compared with the latest run's end
     # to tell options made *before* the agent reported (`options_stale`).
     options_at: str = ""
+    # Which tab the row belongs to — `dbox/bucket.py:bucket_of`, the one rule
+    # the Lark push/list commands and the legacy engine use as well.
+    bucket: str = ""
 
     @property
     def options_stale(self) -> bool:
@@ -210,25 +213,10 @@ def latest_messages(item: Item, limit: int = 3) -> list[dict[str, Any]]:
     return msgs[-limit:] if limit > 0 else []
 
 
-_ME_ACTORS = ("kan", "tui", "user", "me")
-
-
 def unanswered_reply(item: Item) -> dict[str, Any] | None:
     """对方有新回复、而你之后还没动过这一项：返回那条回复，否则 None。
-
-    「动过」= 你自己在会话里发过更晚的消息，或在决策箱里亲手做过操作（history 的
-    by 是你）。规则与旧版 `dbox_agent.unanswered_reply` 一致：这种事项即使状态是
-    「等对方」，也要回到「轮到我」——否则对方的回复会被藏在等对方里。"""
-    msgs = [m for st in (item.watch_state or {}).values() if isinstance(st, dict)
-            for m in (st.get("recent") or []) if isinstance(m, dict) and m.get("time")]
-    if not msgs:
-        return None
-    last = max(msgs, key=lambda m: str(m["time"]))
-    if last.get("kan") or last.get("me"):
-        return None
-    mine = [str(h.get("at") or "") for h in item.history if str(h.get("by") or "").lower() in _ME_ACTORS]
-    mine += [str(m["time"]) for m in msgs if m.get("kan") or m.get("me")]
-    return last if str(last["time"]) > max(mine, default="") else None
+    规则只有一份，在 `dbox/bucket.py`（旧引擎按路径加载同一个文件）。"""
+    return bucket_mod.unanswered_reply(item.to_dict())
 
 
 def _tag_of(item: Item, run: Run | None) -> tuple[str, str]:
@@ -267,6 +255,7 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
                 run=run,
                 options=(latest or {}).get("options") or [],
                 options_at=(latest or {}).get("created_at") or "",
+                bucket=bucket_mod.bucket_of(raw, run.status if run is not None else None),
             )
         )
     # Stable sorts keep the store order for exact ties. The second pass makes
@@ -278,27 +267,11 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
     return rows
 
 
-def _back_to_me(row: RowVM) -> bool:
-    """「等对方」的事项，对方回了你还没动、或有你写的决定待确认 → 显示在「轮到我」。"""
-    return row.item.status == Status.WAITING.value and row.tag in ("replied", "pending_confirm")
-
-
 def rows_for_tab(rows: list[RowVM], tab: str) -> list[RowVM]:
+    """「全部」之外，每个分类只看 `row.bucket`——判断只在 `dbox/bucket.py` 写一次（12-09）。"""
     if tab == "all":
         return rows
-    if tab == "todo":
-        # agent 正在跑的事项只放「执行中」，不占「轮到我」（12-09 反馈）
-        return [r for r in rows if r.tag != "running"
-                and (r.item.status == Status.TODO.value or _back_to_me(r))]
-    if tab == "running":
-        return [r for r in rows if r.tag == "running"]
-    if tab == "waiting":
-        return [r for r in rows if r.item.status == Status.WAITING.value and not _back_to_me(r)]
-    if tab == "snoozed":
-        return [r for r in rows if r.item.status == Status.SNOOZED.value]
-    if tab == "ended":
-        return [r for r in rows if r.item.status in _ENDED_STATUSES]
-    return rows
+    return [r for r in rows if r.bucket == tab]
 
 
 def search_text(item: Item) -> str:
