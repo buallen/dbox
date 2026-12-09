@@ -1,4 +1,4 @@
-"""`[engine] cmd`：界面只管显示，写操作全部交给外部执行引擎（12-02 把新版接到真实业务上）。
+"""界面只管显示，写操作全部交给执行引擎（默认内置引擎，`[engine] cmd` 可换成别的）。
 
 用一个假引擎脚本记录收到的每次调用，检查 TUI 的每个写操作都只走引擎、不自己改 items.json。
 """
@@ -15,6 +15,8 @@ from dbox import engine as engine_mod
 from dbox.store import Store
 from dbox.tui import app as app_mod
 from dbox.tui import keys
+
+from _runs import finish_run, start_run
 
 FAKE_ENGINE = r'''#!{python}
 import json, os, sys
@@ -97,7 +99,6 @@ def test_call_parses_last_json_line_and_rejects_garbage(engine, monkeypatch):
 def test_missing_engine_is_an_error_not_a_hang(tmp_path):
     with pytest.raises(engine_mod.EngineError, match="不存在"):
         engine_mod.call({"engine": {"cmd": str(tmp_path / "nope")}}, "execute", {})
-    assert not engine_mod.enabled({}) and not engine_mod.enabled({"engine": {"cmd": ""}})
 
 
 def test_enter_hands_the_option_to_the_engine_and_writes_nothing_itself(tmp_path, monkeypatch, engine):
@@ -150,10 +151,10 @@ def test_snooze_asks_for_a_time_and_passes_it_through(tmp_path, monkeypatch, eng
     assert call["payload"]["option"]["actions"] == [{"type": "snooze", "text": "明天 10:00"}]
 
 
-def test_freeform_without_engine_says_so_instead_of_pretending(tmp_path, monkeypatch):
-    app, _ = _app(tmp_path, monkeypatch, {}, [])
-    app.freeform("记一笔")
-    assert "需要配置执行引擎" in app.message and not app.busy
+def test_without_engine_cmd_the_builtin_engine_is_called(tmp_path):
+    argv = engine_mod._argv({"data_dir": str(tmp_path)})
+    assert argv[:3] == [sys.executable, "-m", "dbox"] and argv[-1] == "engine"
+    assert argv[argv.index("--data") + 1] == str(tmp_path)
 
 
 def test_g_asks_the_engine_for_options(tmp_path, monkeypatch, engine):
@@ -177,8 +178,8 @@ def test_screen_picks_up_writes_from_other_processes(tmp_path, monkeypatch):
 
 def test_opening_a_report_clears_new_report(tmp_path, monkeypatch):
     app, _ = _app(tmp_path, monkeypatch, {})
-    rid = db_mod.start_run(app.conn, "D01", "查一下", started_at="2026-12-02 10:00")
-    db_mod.finish_run(app.conn, rid, result_status="ok", finished_at="2026-12-02 10:05", report_json="{}")
+    rid = start_run(app.store.data_dir, "D01", "查一下", started_at="2026-12-02 10:00")
+    finish_run(app.store.data_dir, rid, finished_at="2026-12-02 10:05", report_json="{}")
     app.reload()
     assert app.rows[0].tag == "new_report"
     app.open_report()
@@ -204,8 +205,8 @@ def test_keys_follow_the_legacy_tui_and_ignore_case():
 def test_long_report_scrolls_instead_of_being_cut(tmp_path, monkeypatch):
     app, _ = _app(tmp_path, monkeypatch, {})
     report = {"summary": "结论", "findings": [f"发现第 {i} 条" for i in range(60)]}
-    rid = db_mod.start_run(app.conn, "D01", "查一下", started_at="2026-12-02 10:00")
-    db_mod.finish_run(app.conn, rid, result_status="ok", finished_at="2026-12-02 10:05",
+    rid = start_run(app.store.data_dir, "D01", "查一下", started_at="2026-12-02 10:00")
+    finish_run(app.store.data_dir, rid, finished_at="2026-12-02 10:05",
                       report_json=json.dumps(report, ensure_ascii=False))
     app.reload()
     vm = app.rows[0]
@@ -390,8 +391,8 @@ def test_busy_row_shows_a_spinner_tag(tmp_path, monkeypatch):
 
 def test_detail_shows_report_conclusion_and_how_to_open_it(tmp_path, monkeypatch):
     app, _ = _app(tmp_path, monkeypatch, {})
-    rid = db_mod.start_run(app.conn, "D01", "查一下", started_at="2026-12-02 10:00")
-    db_mod.finish_run(app.conn, rid, result_status="ok", finished_at="2026-12-02 10:05",
+    rid = start_run(app.store.data_dir, "D01", "查一下", started_at="2026-12-02 10:00")
+    finish_run(app.store.data_dir, rid, finished_at="2026-12-02 10:05",
                       report_json=json.dumps({"summary": "已核实：数字对得上。建议今天放行",
                                               "findings": ["a", "b"]}, ensure_ascii=False))
     app.reload()
@@ -453,8 +454,8 @@ def test_options_made_before_the_last_report_are_regenerated_on_open(tmp_path, m
                      (json.dumps([{"label": "派 agent 查一下", "actions": [{"type": "run", "text": "查"}]}],
                                  ensure_ascii=False),))
     app.conn.commit()
-    rid = db_mod.start_run(app.conn, "D01", "查", started_at="2026-12-02 10:01")
-    db_mod.finish_run(app.conn, rid, result_status="ok", finished_at="2026-12-02 10:20", report_json="{}")
+    rid = start_run(app.store.data_dir, "D01", "查", started_at="2026-12-02 10:01")
+    finish_run(app.store.data_dir, rid, finished_at="2026-12-02 10:20", report_json="{}")
     app.reload()
     assert app.rows[0].options_stale
     text = "\n".join(t for t, _ in app_mod._detail_lines(app.rows[0], app.conn, 80, 0.0, None))
@@ -467,8 +468,8 @@ def test_options_made_before_the_last_report_are_regenerated_on_open(tmp_path, m
 
 def test_fresh_options_are_not_regenerated(tmp_path, monkeypatch, engine):
     app, _ = _app(tmp_path, monkeypatch, engine["cfg"])
-    rid = db_mod.start_run(app.conn, "D01", "查", started_at="2026-12-02 10:01")
-    db_mod.finish_run(app.conn, rid, result_status="ok", finished_at="2026-12-02 10:20", report_json="{}")
+    rid = start_run(app.store.data_dir, "D01", "查", started_at="2026-12-02 10:01")
+    finish_run(app.store.data_dir, rid, finished_at="2026-12-02 10:20", report_json="{}")
     app.conn.execute("INSERT INTO generations (item_id, basis_hash, kind, options_json, created_at) "
                      "VALUES ('D01', 'h', 'suggest', ?, '2026-12-02 10:30')",
                      (json.dumps([{"label": "关掉", "actions": [{"type": "status", "to": "done"}]}],
@@ -683,8 +684,24 @@ def test_running_item_shows_only_under_running_not_my_turn(tmp_path, monkeypatch
     app, _ = _app(tmp_path, monkeypatch, {})
     app.reload()
     assert "D01" in [r.item.id for r in app_mod.rows_for_tab(app.rows, "todo")]
-    db_mod.start_run(app.conn, "D01", "查一下", started_at="2026-12-09 10:00")
+    start_run(app.store.data_dir, "D01", "查一下", started_at="2026-12-09 10:00")
     app.reload()
     assert "D01" not in [r.item.id for r in app_mod.rows_for_tab(app.rows, "todo")]
     assert "D01" in [r.item.id for r in app_mod.rows_for_tab(app.rows, "running")]
     assert app_mod.tab_counts(app.rows)["todo"] == len(app_mod.rows_for_tab(app.rows, "todo"))
+
+
+def test_run_steps_list_the_tool_calls_the_engine_run_made(tmp_path, monkeypatch):
+    app, _ = _app(tmp_path, monkeypatch, {})
+    rid = start_run(app.store.data_dir, "D01", "查一下", started_at="2026-12-09 10:00")
+    app.reload()
+    run = app.rows[0].run
+    with open(run.log_path, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "gh pr view 7"}}]}}) + "\n")
+        f.write("not json\n")
+    steps = app_mod.run_steps(run, app.store.data_dir)
+    assert [label for _, _, label in steps] == ["Bash: gh pr view 7", "等待结果"]
+    finish_run(app.store.data_dir, rid, finished_at="2026-12-09 10:05", report_json="{}")
+    app.reload()
+    assert [label for _, _, label in app_mod.run_steps(app.rows[0].run)] == ["Bash: gh pr view 7"]

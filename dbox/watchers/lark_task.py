@@ -3,13 +3,12 @@ ported from legacy `check_lark_task()`."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 
+from .. import config as config_mod
 from ..models import Watch
 from . import base
-
-_TZ = timezone(timedelta(hours=8))
 
 
 def key(watch: Watch) -> str:
@@ -42,7 +41,7 @@ def fetch(watch: Watch, config: dict[str, Any]) -> base.WatchState:
     due = (task.get("due") or {}).get("timestamp") or "0"
     due_s = ""
     if due not in ("0", "", None):
-        due_s = datetime.fromtimestamp(int(due) / 1000, _TZ).strftime("%m-%d")
+        due_s = datetime.fromtimestamp(int(due) / 1000, config_mod.tzinfo(config)).strftime("%m-%d")
     summary_text = base.clean_text(task.get("summary"))[:60]
     summary = ("已完成" if done else "未完成") + (f"，截止 {due_s}" if due_s else "") + (f"：{summary_text}" if summary_text else "")
     return base.WatchState(

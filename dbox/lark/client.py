@@ -13,6 +13,7 @@ network, `LarkClient()` with no argument uses the real one.
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -131,6 +132,26 @@ class LarkClient:
         if data.get("code") != 0:
             return f"{data.get('code')} {data.get('msg')}"
         return None
+
+
+def cli_open_id(cli: str) -> tuple[str | None, str | None]:
+    """`(open_id, error)` of me as lark-cli's user identity sees it (`lark-cli auth status`).
+    That is a different app from the DBox bot, so the id differs from `open_id_by_email`;
+    the engine needs this one to tell my own messages from the other side's."""
+    try:
+        proc = subprocess.run([cli, "auth", "status"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    out = proc.stdout or ""
+    try:
+        data = json.loads(out[out.index("{"):])
+    except ValueError:
+        return None, (proc.stderr or out).strip()[-200:] or f"exit {proc.returncode}"
+    user = ((data.get("identities") or {}).get("user") or {}) if isinstance(data, dict) else {}
+    open_id = str(user.get("openId") or user.get("open_id") or "")
+    if not open_id:
+        return None, str(user.get("message") or "lark-cli has no logged-in user (run lark-cli auth login)")
+    return open_id, None
 
 
 def listen(config: dict[str, Any], on_event: Callable[[Any], None]) -> None:

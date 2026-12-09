@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
+from datetime import datetime, tzinfo
 from pathlib import Path
 
 
@@ -67,15 +68,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
 
 # ---- runs.status ----
 #
-# One vocabulary, shared by the only writer (`dbox/cli.py:cmd_run`, through
-# `start_run()`/`finish_run()`) and every reader (`dbox/tui/app.py:_tag_of` and
-# `active_run()`, `dbox/lark/commands.py:running_ids`). The two sides used to
-# disagree: the writer stored the words `dbox/agents/runner.py` reports
-# ("started", then "ok"/"error"/"timeout"/"pool_exhausted") while the readers
-# looked for "running"/"queued"/"done"/"failed" — so on real data the Lark
-# 执行中 group and all three run-derived row tags (执行中 / 执行失败 / 新报告)
-# were permanently empty. Readers must use these constants, never literals, so
-# the next status that gets added can't quietly resurrect that split.
+# One vocabulary, shared by the only writer (the engine, dbox/engine/agent.py:
+# run_create / run_update / reap_dead_runs below) and every reader
+# (`dbox/tui/app.py:_tag_of` and `active_run()`, the engine's Lark 执行中 list).
+# The two sides once disagreed (the writer stored "started"/"ok" while readers
+# looked for "running"/"done"), which left every run-derived row tag empty on
+# real data. Readers must use these constants, never literals.
 RUN_QUEUED = "queued"
 RUN_RUNNING = "running"
 RUN_DONE = "done"
@@ -83,43 +81,22 @@ RUN_FAILED = "failed"
 #: The statuses that mean "an agent is working on this right now".
 RUN_IN_FLIGHT = (RUN_QUEUED, RUN_RUNNING)
 
-_RESULT_DONE = "ok"
-_RESULT_REASONS = {
-    "error": "agent 退出码非 0",
-    "timeout": "超时被终止",
-    "pool_exhausted": "模型池全部冷却中",
-}
-
-
-def run_status_of(result_status: str) -> tuple[str, str]:
-    """`(runs.status, 失败原因)` for one of `runner`'s outcome words.
-
-    Only `"ok"` becomes `RUN_DONE`; everything else — including a word this
-    version has never heard of — is a failure, because a run whose outcome
-    can't be read is not a report worth showing. The reason is what the detail
-    pane prints as 上次失败 (`dbox/tui/app.py`), which is why the runner's own
-    finer-grained word survives here instead of being flattened away.
-    """
-    text = str(result_status or "")
-    if text == _RESULT_DONE:
-        return RUN_DONE, ""
-    return RUN_FAILED, _RESULT_REASONS.get(text, f"agent 返回 {text or '未知状态'}")
-
-
 DEAD_RUN_REASON = "执行进程已经退出却没写回结果（多半是超时被杀或机器休眠），可以按 r 接着做"
 _REAP_GRACE_S = 300
 
 
-def _started_epoch(text: str | None) -> float | None:
+def _started_epoch(text: str | None, tz: tzinfo | None = None) -> float | None:
+    """Epoch of a run stamp written in `tz` (the engine's [time] tz); None = this machine's zone."""
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
-            return time.mktime(time.strptime(str(text or ""), fmt))
+            parsed = datetime.strptime(str(text or ""), fmt)
         except ValueError:
             continue
+        return parsed.replace(tzinfo=tz).timestamp() if tz is not None else time.mktime(parsed.timetuple())
     return None
 
 
-def reap_dead_runs(conn: sqlite3.Connection, now: float | None = None) -> list[int]:
+def reap_dead_runs(conn: sqlite3.Connection, now: float | None = None, tz: tzinfo | None = None) -> list[int]:
     """Marks in-flight runs whose process is gone as failed and returns their ids.
 
     An external runner that is killed by its own timeout (or by sleep) dies
@@ -127,13 +104,15 @@ def reap_dead_runs(conn: sqlite3.Connection, now: float | None = None) -> list[i
     running forever. Only rows with a `pid` are judged, only after a grace
     period (the runner may still be starting), and only a definite "no such
     process" counts: a pid reused by someone else's process is left alone.
+    Stamps are read and written in `tz` — the zone the engine stamped them in
+    (config `[time] tz`); None = this machine's zone.
     """
     now = time.time() if now is None else now
     clause, params = in_flight_clause()
     rows = conn.execute(f"SELECT id, pid, started_at FROM runs WHERE {clause} AND pid IS NOT NULL", params).fetchall()
     dead = []
     for rid, pid, started in rows:
-        began = _started_epoch(started)
+        began = _started_epoch(started, tz)
         if began is None or now - began < _REAP_GRACE_S:
             continue
         try:
@@ -143,7 +122,8 @@ def reap_dead_runs(conn: sqlite3.Connection, now: float | None = None) -> list[i
         except (PermissionError, OverflowError, ValueError):
             continue
     if dead:
-        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
+        stamp = (datetime.fromtimestamp(now, tz) if tz is not None
+                 else datetime.fromtimestamp(now)).strftime("%Y-%m-%d %H:%M")
         conn.executemany(
             f"UPDATE runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND {clause}",
             [(RUN_FAILED, stamp, DEAD_RUN_REASON, rid, *params) for rid in dead],
@@ -158,29 +138,73 @@ def in_flight_clause(column: str = "status") -> tuple[str, tuple[str, ...]]:
     return f"{column} IN ({','.join('?' * len(RUN_IN_FLIGHT))})", RUN_IN_FLIGHT
 
 
-def start_run(
-    conn: sqlite3.Connection, item_id: str, instruction: str, *,
-    started_at: str, prompt: str | None = None, model: str | None = None,
-) -> int:
-    """Records a run as in flight and returns its `runs.id`."""
-    cur = conn.execute(
-        "INSERT INTO runs (item_id, instruction, prompt, status, model, started_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (str(item_id), str(instruction), prompt, RUN_RUNNING, model, started_at),
-    )
-    conn.commit()
-    return int(cur.lastrowid)
+# ---- generations (written by the engine: dbox/engine/agent.py cache_put) ----
+#
+# kind="suggest": option sets the agent proposed; kind="interpret": what the
+# user typed, turned into actions and waiting for confirmation (consumed=1
+# once executed or discarded). Readers here only display them.
+
+SUGGEST_KIND = "suggest"
+INTERPRET_KIND = "interpret"
 
 
-def finish_run(
-    conn: sqlite3.Connection, run_id: int, *, result_status: str, finished_at: str,
-    model: str | None = None, report_json: str | None = None,
-) -> str:
-    """Closes a run out, translating `result_status` through `run_status_of()`.
-    Returns the status actually stored."""
-    status, reason = run_status_of(result_status)
+def _stored_options(options_json) -> list[dict]:
+    """A row's options in the normalized shape the TUI renders (`title`,
+    `detail`, `why`, `actions`…); the engine stores `label`/`why`/`actions`."""
+    import json
+
+    from .agents import options as options_mod
+
+    try:
+        stored = json.loads(options_json)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(stored, list) or not stored:
+        return []
+    if all(isinstance(o, dict) and o.get("title") for o in stored):
+        return stored
+    return options_mod.normalize([o for o in stored if isinstance(o, dict)])
+
+
+def latest_generation(conn: sqlite3.Connection, item_id: str, *, kind: str = SUGGEST_KIND) -> dict | None:
+    """The item's most recent option set — `{"gid", "summary", "situation",
+    "options", "created_at"}` — or `None` when there is none with options.
+    Generations already consumed (one of their options was carried out) are
+    skipped: offering them again would show an action you already took (a
+    reply you sent) as if it still awaited your choice."""
+    row = conn.execute(
+        "SELECT id, summary, situation, options_json, created_at FROM generations "
+        "WHERE item_id=? AND kind=? AND IFNULL(consumed, 0)=0 ORDER BY id DESC LIMIT 1", (item_id, kind)).fetchone()
+    if row is None:
+        return None
+    options = _stored_options(row["options_json"])
+    if not options:
+        return None
+    return {"gid": int(row["id"]), "summary": row["summary"] or "", "situation": row["situation"] or "",
+            "options": options, "created_at": row["created_at"] or ""}
+
+
+def pending_interprets(conn: sqlite3.Connection) -> dict[str, dict]:
+    """`{item_id: {"gid", "text", "options"}}` — the newest unconfirmed typed decision per item."""
+    out: dict[str, dict] = {}
+    for row in conn.execute(
+        "SELECT id, item_id, instruction, options_json FROM generations "
+        "WHERE kind=? AND IFNULL(consumed,0)=0 ORDER BY id", (INTERPRET_KIND,),
+    ):
+        options = _stored_options(row["options_json"])
+        if options:
+            out[str(row["item_id"])] = {"gid": int(row["id"]), "text": row["instruction"] or "", "options": options}
+    return out
+
+
+def consume_generation(conn: sqlite3.Connection, gid: int) -> None:
+    """Marks a typed decision as dealt with (executed or discarded), together with
+    the older unconfirmed typed decisions for the same item — otherwise confirming
+    the newest one would bring the previous one back as pending. A decision typed
+    after this one (larger id) is left alone."""
     conn.execute(
-        "UPDATE runs SET status=?, finished_at=?, model=?, report_json=?, error=? WHERE id=?",
-        (status, finished_at, model, report_json, reason or None, int(run_id)),
+        "UPDATE generations SET consumed=1 WHERE id=? OR (kind=? AND IFNULL(consumed,0)=0 AND id<? "
+        "AND item_id=(SELECT item_id FROM generations WHERE id=?))",
+        (int(gid), INTERPRET_KIND, int(gid), int(gid)),
     )
     conn.commit()
-    return status

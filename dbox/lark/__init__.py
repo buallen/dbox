@@ -1,4 +1,5 @@
-"""Lark bot integration: HTTP client (`client.py`), card construction
-(`cards.py`), private-chat `/dbox` commands (`commands.py`), and the
-button/thread-text event handler (`bot.py`).
+"""Lark helpers outside the engine: the HTTP client used by `dbox lark whoami`
+(`client.py`) and the PNG card illustration for `dbox lark preview --png`
+(`cardshot.py`). Pushing cards and the private-chat bot live in
+dbox/engine/larkd.py.
 """

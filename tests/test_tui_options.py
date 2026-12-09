@@ -1,0 +1,165 @@
+"""TUI side of options: rows read the engine's generations, the decision
+panel renders them, `g` is bound (the `g` engine call itself is covered in
+tests/test_tui_engine.py)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dbox import db as db_mod
+from dbox.agents import options as options_mod
+from dbox.models import Item
+from dbox.store import Store
+from dbox.tui import anim, keys
+from dbox.tui import app as app_mod
+
+
+@pytest.fixture()
+def conn(tmp_path: Path):
+    connection = db_mod.connect(tmp_path)
+    yield connection
+    connection.close()
+
+
+def _item(**over) -> dict:
+    raw = {
+        "id": "D01", "title": "等对方选方案", "kind": "决定", "priority": "P1", "status": "todo",
+        "who": "小明", "due": None, "next": "等对方回方案", "context": "两个方案没定",
+        "links": [], "history": [{"at": "2026-12-01 09:00", "by": "cli", "note": "新建"}],
+        "watch": [{"type": "lark_thread", "thread": "om_fake", "label": "Lark 话题 · 方案讨论"}],
+        "watch_state": {"lark_thread:om_fake": {
+            "label": "Lark 话题 · 方案讨论", "fp": "fp-1", "summary": "对方给了两个方案",
+            "recent": [{"time": "2026-12-01 18:20", "who": "小明", "text": "方案 A 还是 B？", "mine": False}],
+        }},
+    }
+    raw.update(over)
+    return raw
+
+
+class _RecordingWin:
+    """Window stand-in that keeps every string drawn into it, for asserting on
+    panel content without a real curses screen."""
+
+    def __init__(self, height: int = 20, width: int = 60) -> None:
+        self.h, self.w = height, width
+        self.drawn: list[str] = []
+
+    def getmaxyx(self):
+        return (self.h, self.w)
+
+    def erase(self):
+        self.drawn = []
+
+    def addstr(self, y, x, s, attr=0):
+        self.drawn.append(s)
+
+    def text(self) -> str:
+        return "\n".join(self.drawn)
+
+
+def _vm(**over) -> app_mod.RowVM:
+    options = over.pop("options", [])
+    item = Item.from_dict(_item(**over))
+    return app_mod.RowVM(item=item, tag="", tag_label="", age="1h", source="Lark 话题", options=options)
+
+
+def test_options_for_prefers_generated_options_over_the_next_placeholder() -> None:
+    generated = [{"title": "回复确认并关掉", "detail": "", "why": "闭环",
+                  "confidence": 0.8, "recommended": True, "actions": [{"type": "status", "to": "done"}]}]
+    assert app_mod.options_for(_vm(options=generated)) == generated
+
+
+def test_options_for_falls_back_to_next_only_without_a_generation() -> None:
+    assert app_mod.options_for(_vm(next="等对方回方案"))[0]["title"] == "等对方回方案"
+    assert app_mod.options_for(_vm(next=""))[0]["title"] == "自己输入决策"
+
+
+def test_build_rows_snapshots_the_generated_options(conn, tmp_path: Path) -> None:
+    """Options the engine stored (label/why/actions) reach the row normalized."""
+    store = Store(tmp_path)
+    store.save({"version": 1, "items": [_item()], "last_refresh": None})
+    assert app_mod.build_rows(store, conn)[0].options == []
+
+    stored = [{"label": "回复确认并关掉", "why": "闭环", "actions": [{"type": "status", "to": "done"}]}]
+    conn.execute("INSERT INTO generations (item_id, basis_hash, kind, options_json, created_at) VALUES (?,?,?,?,?)",
+                 ("D01", "b", "suggest", json.dumps(stored, ensure_ascii=False), "2026-12-01 10:00"))
+    conn.commit()
+    store.load(force=True)
+    assert app_mod.build_rows(store, conn)[0].options == options_mod.normalize(stored)
+
+
+def test_pending_typed_decision_is_read_back_and_consumed(conn) -> None:
+    opts = [{"label": "先记一笔", "actions": [{"type": "note", "text": "x"}]}]
+    cur = conn.execute("INSERT INTO generations (item_id, basis_hash, kind, instruction, options_json, created_at) "
+                       "VALUES (?,?,?,?,?,?)", ("D01", "b", "interpret", "记一笔", json.dumps(opts), "2026-12-01"))
+    conn.commit()
+    pending = db_mod.pending_interprets(conn)
+    assert pending["D01"]["text"] == "记一笔" and pending["D01"]["gid"] == cur.lastrowid
+    db_mod.consume_generation(conn, cur.lastrowid)
+    assert db_mod.pending_interprets(conn) == {}
+
+
+def test_decision_panel_shows_the_loading_line_while_generating() -> None:
+    win = _RecordingWin()
+    app_mod.draw_decision(win, _vm(next="等对方回方案"), 0, 0.0, generating=True)
+    text = win.text()
+    assert "正在生成选项" in text
+    # The options it is about to replace are not offered in the meantime.
+    assert "等对方回方案" not in text
+
+
+def test_decision_panel_lists_the_options_when_not_generating() -> None:
+    win = _RecordingWin()
+    app_mod.draw_decision(win, _vm(next="等对方回方案"), 0, 0.0)
+    assert "等对方回方案" in win.text()
+
+
+def test_decision_panel_previews_what_the_selected_option_would_do() -> None:
+    """design-v5.md:65 「选中项下方预览将要执行的内容（例如将发出的回复稿）」—
+    the draft itself, not the option title echoed back."""
+    generated = options_mod.normalize([{
+        "label": "回复确认走这个方案，并标记完成", "why": "没有待确认项", "confidence": 0.8,
+        "actions": [{"type": "reply", "text": "就按这个方案来。"}, {"type": "status", "to": "done"}],
+    }])
+    win = _RecordingWin()
+    app_mod.draw_decision(win, _vm(options=generated), 0, 0.0)
+    text = win.text()
+    # 12-02 起逐个动作分行：回复是标题行 + 正文，状态是一行
+    assert "将执行" in text
+    assert "回复\n" in text and "就按这个方案来" in text
+    assert "状态改为 done" in text
+
+
+def test_decision_panel_preview_falls_back_to_the_title_without_actions() -> None:
+    win = _RecordingWin()
+    app_mod.draw_decision(win, _vm(next="等对方回方案"), 0, 0.0)
+    assert "没有可执行的动作" in win.text()
+
+
+def test_g_is_bound_to_generate_options_in_the_list_and_decision_panels() -> None:
+    assert keys.handler_for("list", "g") == "generate_options"
+    assert keys.handler_for("decision", "g") == "generate_options"
+    assert any(k.keys == "g" and k.handler == "generate_options" for k in keys.KEYS)
+
+
+def test_loop_timeout_keeps_ticking_for_a_worker_even_without_animation(monkeypatch) -> None:
+    monkeypatch.setenv("DBOX_NO_ANIM", "1")
+    assert app_mod.loop_timeout() == -1
+    assert app_mod.loop_timeout(busy=True) == anim.PERIOD_MS
+
+
+def test_confirming_a_typed_decision_retires_the_older_ones_for_that_item(conn) -> None:
+    """Typed twice, confirmed the newer one: the older decision must not resurface as pending."""
+    opts = [{"label": "先记一笔", "actions": [{"type": "note", "text": "x"}]}]
+    ids = []
+    for item_id, text in (("D01", "旧的话"), ("D02", "别的事项"), ("D01", "新的话")):
+        ids.append(conn.execute("INSERT INTO generations (item_id, basis_hash, kind, instruction, options_json, created_at) "
+                                "VALUES (?,?,?,?,?,?)", (item_id, "b", "interpret", text, json.dumps(opts), "2026-12-01")).lastrowid)
+    conn.commit()
+    assert db_mod.pending_interprets(conn)["D01"]["text"] == "新的话"
+    db_mod.consume_generation(conn, ids[2])
+    pending = db_mod.pending_interprets(conn)
+    assert "D01" not in pending
+    assert pending["D02"]["text"] == "别的事项"          # 别的事项不受影响

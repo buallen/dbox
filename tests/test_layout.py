@@ -274,7 +274,7 @@ def test_header_identity_falls_back_to_user_and_host():
 
 
 def _at(hour: int, minute: int, second: int = 0) -> datetime:
-    return datetime(2026, 12, 1, hour, minute, second, tzinfo=app_mod._TZ)
+    return datetime(2026, 12, 1, hour, minute, second, tzinfo=app_mod._tz())
 
 
 def test_header_stats_at_advances_clock_countdown_and_run_stopwatch():
@@ -319,7 +319,7 @@ def test_app_header_reticks_every_frame_without_a_reload(tmp_path, monkeypatch):
 
     scr = FakeWin(42, 120)
     for minute in (0, 1):
-        app.draw(scr, now=0.0, clock_now=datetime(2026, 12, 2, 9, minute, tzinfo=app_mod._TZ))
+        app.draw(scr, now=0.0, clock_now=datetime(2026, 12, 2, 9, minute, tzinfo=app_mod._tz()))
     conn.close()
 
     assert [s.clock for s in seen] == ["12-02 09:00", "12-02 09:01"]

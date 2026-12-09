@@ -33,43 +33,27 @@ def test_runs_table_round_trip(tmp_path: Path) -> None:
     assert row["status"] == db.RUN_RUNNING
 
 
-def test_start_run_is_visible_to_every_in_flight_reader(tmp_path: Path) -> None:
-    """The writer and the readers must share one vocabulary. Both readers are
-    checked through `start_run()` (never a literal status) because the split
+def test_engine_runs_are_visible_to_the_tui_readers(tmp_path: Path) -> None:
+    """The writer and the readers must share one vocabulary. The rows here come
+    from the engine's own writers (never a literal status) because the split
     this guards against was invisible for exactly as long as the tests wrote
-    `'running'` by hand while production wrote `'started'`."""
-    from dbox.lark import commands as lark_commands
+    `'running'` by hand while production wrote something else."""
+    from _runs import finish_run, start_run
     from dbox.tui import app as app_mod
 
     conn = db.connect(tmp_path)
-    run_id = db.start_run(conn, "D01", "跑一下", started_at="2026-12-02 09:00:00")
-
-    assert lark_commands.running_ids(conn) == {"D01"}
+    run_id = start_run(tmp_path, "D01", "跑一下", started_at="2026-12-02 09:00")
     active = app_mod.active_run(conn)
     assert active is not None and active.id == run_id
     assert app_mod._tag_of(_item("D01"), active)[0] == "running"
-    conn.close()
 
-
-def test_finish_run_translates_each_runner_outcome_into_a_row_tag(tmp_path: Path) -> None:
-    """`dbox/agents/runner.py` reports ok/error/timeout/pool_exhausted; each has
-    to land on a status the TUI actually tags, with a readable 上次失败 reason
-    for the failures."""
-    from dbox.tui import app as app_mod
-
-    conn = db.connect(tmp_path)
-    expected = {"ok": "new_report", "error": "failed", "timeout": "failed",
-                "pool_exhausted": "failed", "something-new": "failed"}
-    for result_status, tag in expected.items():
-        run_id = db.start_run(conn, "D01", "跑一下", started_at="2026-12-02 09:00:00")
-        stored = db.finish_run(conn, run_id, result_status=result_status,
-                               finished_at="2026-12-02 09:01:00", model="m")
-        row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
-        assert stored == row["status"]
-        run = app_mod._run_from_row(row)
-        assert app_mod._tag_of(_item("D01"), run)[0] == tag, result_status
-        assert bool(row["error"]) is (result_status != "ok"), result_status
-        assert stored not in db.RUN_IN_FLIGHT
+    for ok, tag in ((True, "new_report"), (False, "failed")):
+        rid = start_run(tmp_path, "D01", "跑一下", started_at="2026-12-02 09:00")
+        finish_run(tmp_path, rid, finished_at="2026-12-02 09:01", ok=ok, report_json="{}")
+        row = conn.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
+        assert row["status"] not in db.RUN_IN_FLIGHT
+        assert app_mod._tag_of(_item("D01"), app_mod._run_from_row(row))[0] == tag, ok
+        assert bool(row["error"]) is (not ok)
     conn.close()
 
 
@@ -141,3 +125,22 @@ def test_reap_dead_runs_fails_only_gone_processes_past_the_grace(tmp_path: Path)
     error, finished = conn.execute("SELECT error, finished_at FROM runs WHERE item_id = 'D1'").fetchone()
     assert error == db.DEAD_RUN_REASON and finished
     assert db.reap_dead_runs(conn) == []
+
+
+def test_latest_generation_skips_consumed_generations(tmp_path: Path) -> None:
+    """Once one of a generation's options was carried out (a reply you already
+    sent), it must not come back as "pick an action"."""
+    import json
+
+    conn = db.connect(tmp_path)
+    for label, consumed in (("回复确认", 0), ("回复 Dave：已查到原因", 1)):
+        conn.execute(
+            "INSERT INTO generations (item_id, basis_hash, kind, options_json, created_at, consumed) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("D01", "x", db.SUGGEST_KIND, json.dumps([{"label": label}]), "2026-12-01 10:00", consumed),
+        )
+    conn.commit()
+    assert [o["title"] for o in db.latest_generation(conn, "D01")["options"]] == ["回复确认"]
+    conn.execute("UPDATE generations SET consumed=1")
+    conn.commit()
+    assert db.latest_generation(conn, "D01") is None

@@ -2,13 +2,12 @@
 from legacy `check_lark_chat()` + `lark_snapshot()`."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
+from .. import config as config_mod
 from ..models import Watch
 from . import base, _lark
-
-_TZ = timezone(timedelta(hours=8))
 
 
 def key(watch: Watch) -> str:
@@ -19,7 +18,8 @@ def key(watch: Watch) -> str:
 def fetch(watch: Watch, config: dict[str, Any]) -> base.WatchState:
     chat = watch.extra.get("chat", "")
     my_id = (config.get("lark") or {}).get("user_id", "")
-    start = watch.extra.get("since") or (datetime.now(_TZ) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    start = watch.extra.get("since") or (
+        datetime.now(config_mod.tzinfo(config)) - timedelta(days=3)).isoformat(timespec="seconds")   # [time] tz
     msgs, err = _lark.list_messages(
         config, ["+chat-messages-list", "--chat-id", chat, "--start", start, "--sort", "desc", "--page-size", "30"]
     )

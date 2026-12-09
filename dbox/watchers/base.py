@@ -8,7 +8,7 @@ External command paths and credential-fetch commands always come from
 fake command in tests — can be swapped in without touching the watcher code.
 `fetch()` should report failure via `WatchState(error=...)` rather than
 raising, so one bad watch can't abort a whole refresh; callers additionally
-guard against stray exceptions (see `dbox/refresh.py`).
+guard against stray exceptions (see `_plugin_check` in `dbox/engine/core.py`).
 """
 from __future__ import annotations
 
@@ -41,10 +41,8 @@ class WatcherPlugin(NamedTuple):
     fetch: FetchFn
 
 
-# What to call each watch type in front of a person. Lives here rather than in
-# one of the two surfaces that need it (`dbox/tui/app.py`'s source line and
-# `dbox/lark/cards.py`'s source links), so a card and the terminal never
-# disagree about what a watch is called.
+# What to call each watch type in front of a person: the TUI's source line
+# (`dbox/tui/app.py`) and a plugin watcher's own fallback label below.
 WATCH_LABELS: dict[str, str] = {
     "lark_chat": "Lark 会话",
     "lark_thread": "Lark 话题",

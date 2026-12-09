@@ -1,6 +1,6 @@
 # Lark 版
 
-决策箱的卡片推送、按钮确认、`/dbox` 私聊命令都走一个自建的 Lark 应用。这份文档是申请应用、配置
+决策箱的卡片推送、在卡片话题里回数字/文字做决定、私聊命令都走一个自建的 Lark 应用。这份文档是申请应用、配置
 凭证、启动监听进程的步骤；自治策略（什么时候直接执行、什么时候要你确认）见 [autonomy.md](autonomy.md)。
 
 ## 1. 建一个你自己的 DBox 机器人
@@ -17,7 +17,7 @@
    - `im:resource`（可选：要发图片/文件附件时）
 4. 「事件与回调」里：
    - 订阅方式选长连接（WebSocket），不需要公网回调地址。
-   - 订阅事件 `im.message.receive_v1`（接收消息，驱动 `/dbox` 命令和确认回复）。
+   - 订阅事件 `im.message.receive_v1`（接收消息，驱动私聊命令和话题里的回复）。
 5. 「版本管理与发布」里创建版本并发布（自建应用通常当天就能用），然后在「凭证与基础信息」里拿到
    **App ID** 和 **App Secret**。
 
@@ -28,7 +28,7 @@ App Secret 不进配置文件明文——`lark.app_secret_cmd` 是一条 shell �
 ```toml
 # ~/.config/dbox/config.toml
 [lark]
-app_id = "cli_YOUR_APP_ID"
+app_id = "YOUR_APP_ID"
 app_secret_cmd = "secret LARK_APP_SECRET"   # 示例：从 macOS Keychain 取
 api_base = "https://open.larksuite.com/open-apis"
 ```
@@ -36,14 +36,21 @@ api_base = "https://open.larksuite.com/open-apis"
 然后查出你自己在 DBox 机器人下的 open_id（open_id 按应用区分，不能从别处抄）并写进配置：
 
 ```sh
-dbox lark whoami --email you@example.com --save    # 写入 lark.user_id
+dbox lark whoami --email you@example.com --save    # 写入 [me] lark_open_id 和 lark_cli_open_id
 ```
+
+`--save` 同时写入 `lark_cli_open_id`：`lark-cli` 用户身份下你的 open_id（取自 `lark-cli auth status` 的
+`identities.user.openId`，需要先 `lark-cli auth login`），引擎靠它认出哪些消息是你自己发的、哪些 @了你。
+它为空时 `dbox refresh` 不做 Lark 发现、也不按 Lark 消息把事项叫醒（否则你自己的消息会被当成对方的回复），
+输出第一行以 ⚠ 提醒「请配置 [me] lark_cli_open_id 或运行 dbox lark whoami --save」，其余来源照常刷新，退出码仍是 0；
+在 Lark 里回「刷新」也照常补选项、推卡，回复开头带这条提醒。
+`aliases` 要手写进 `[me]`（见 [config.md](config.md#me)）：同事在文字里怎么称呼你，用来认出「Ada，帮看一下」这类点名。
 
 `secret LARK_APP_SECRET` 只是个例子，换成你本机实际能取到密钥的命令（1Password CLI、
 `pass`、环境变量 `echo $LARK_APP_SECRET` 都行，只要输出就是裸密钥）。全部字段见
 [config.md](config.md#lark)。
 
-安装可选依赖（`dbox lark serve` 需要，其余 `dbox lark` 子命令不需要）：
+安装可选依赖（`dbox lark listen` 需要，其余 `dbox lark` 子命令不需要）：
 
 ```sh
 pipx install --editable '.[lark]'
@@ -52,58 +59,60 @@ pipx install --editable '.[lark]'
 ## 3. 启动监听
 
 ```sh
-dbox lark serve      # 常驻进程，Ctrl-C 退出
+dbox lark listen     # 常驻进程，Ctrl-C 退出（dbox lark serve 是同一个命令）
 dbox lark status     # 查看是否已配置凭证、还有多少待确认/卡片记录
 dbox lark preview D01 --json   # 本地预览一张事项卡片，不需要联网
 dbox lark push --dry-run       # 看这轮会推哪些事项（不发送）
-dbox lark push --limit 5       # 真的推出去，推给 lark.user_id
+dbox lark push                 # 推出去（受免打扰时段限制；dbox push 立刻推，不看时段）
+dbox lark refresh              # 先拉新消息、给缺选项的事项出选项，再推
 ```
 
-`push` 只推"轮到你"的事项，按 `(事项, 选项版本)` 去重，并遵守 `lark.quiet_from` / `lark.quiet_to`
-免打扰时段；推给谁由 `lark.user_id` 决定，没配会直接报错而不是静默不发。
+`push` 只推「轮到你」且有新选项的事项，每张卡只推一次，一轮最多 5 张，并遵守 `lark.quiet_from` /
+`lark.quiet_to` 免打扰时段（`lark.holiday_calendar` 标出的假日不受限制）。推给谁由 `[me] lark_open_id`
+决定，没配会报「请配置 [me] lark_open_id」并以非 0 退出，什么都不发。`dbox autocron` 每轮末尾也会推一次。
 
-长期运行用 launchd（macOS，见 [launchd.md](launchd.md)）或 systemd（Linux，见 [systemd.md](systemd.md)）。
+`listen` 只处理你本人（`[me] lark_open_id`）在私聊里发的消息，别人发来的一律忽略。监听进程不会热加载
+代码，升级 dbox 后要重启它。长期运行用 launchd（macOS，见 [launchd.md](launchd.md)）或 systemd
+（Linux，见 [systemd.md](systemd.md)）。
 
 ## 4. 卡片长什么样
 
-每张推送卡固定包含：标题、一句话说明（≤60 字）、至少一个来源链接（没有来源时写「来源：手动添加」）、
-1–3 个带编号的选项按钮（第 1 项是推荐，多于 3 个时只渲染前 3 个 + 「更多…」）、永远存在的
-「0 关闭此项」与「稍后」，以及底部一行提示「回 1–3 选择 · 回 0 关闭此项」。
+每张推送卡包含：标题（`D01 · 事项标题`，颜色按优先级）、副标题（优先级 · 状态 · 截止日）、「这件事」
+（一句话 + 对方 + 类型 + 来源链接）、「现在卡在哪」、编号 1–3 的选项（每项一行理由）、永远存在的
+「0. 关闭此项」，以及底部一行提示。卡片上没有按钮：**在这张卡下面回复到话题**做决定，手机通知栏的
+回复框里也能直接回。
 
-编号是为了手机：通知栏的回复框里没有按钮可点，直接回数字就行，和点按钮走同一套逻辑。
-**0 永远是关闭**（不是「最后一项」），按钮点和话题回 `0` 都直接关掉、不再弹确认卡，卡片随即变成
-「已关闭」——让你不被这件事继续打扰的那个回复，不该再要你确认一次。
+`dbox lark preview <id> --png out.png` 把卡片渲染成示意图（需要 Pillow），用的字体和终端截图是同一个。
 
-`dbox lark preview <id> --png out.png` 把卡片渲染成示意图（需要 Pillow），用的字体和终端截图是同一个，
-文档里两种图不会出现两种字形。
+## 5. 在卡片话题里回复
 
-## 5. `/dbox` 私聊命令
+| 回复 | 效果 |
+|---|---|
+| `1` / `2` / `3` | 选卡片上的第几个选项：先回一张确认卡，写明将执行什么 |
+| `确认` / `确认 2` | 执行这个话题里的确认卡（有两种理解时选第几个） |
+| `取消` | 放弃确认卡 |
+| `0` | 直接关闭此项（不发任何消息，可在终端恢复），不再要你确认 |
+| 直接写你的决定 | agent 把它落成动作，回一张确认卡 |
 
-在和机器人的私聊里发：
+除 `0` 外，所有动作都要你回「确认」后才执行。执行成功后这组选项就算用过了，不会再拿它当「选一个动作」。
+
+## 6. 私聊命令
+
+在和机器人的私聊主界面里发：
 
 | 命令 | 效果 |
 |---|---|
-| `/dbox list` | 回一张「轮到我」事项列表卡 |
-| `/dbox search <词>` | 回一张搜索结果卡 |
-| `/dbox D12` | 回一张单个事项的详情卡 |
-
-## 6. 按钮确认 vs 话题文字
-
-点卡片上的选项按钮，或者直接在卡片的话题下回复选项序号/文字，两条路径走的是同一套决策逻辑
-（`dbox/lark/bot.py`）：按 [autonomy.md](autonomy.md) 的策略判定，`auto` 直接执行并把卡片 patch 成
-「已处理」，`ask` 会在话题里再推一张确认卡等你点「确认」/「取消」。
-
-唯一的例外是关闭（按钮 `0 关闭此项` 或话题回 `0`）：它不走策略判定，任何档位下都直接归档并把卡片
-改成「已关闭」。
+| `列表` | 回「轮到我」的事项 |
+| `搜索 <关键词>` | 跨全部状态找事项 |
+| `D12` | 推那一项的卡片（也兼容 `D12 1`，回复落到那张卡的话题里） |
+| `推送` / `刷新` | 立刻推有新选项的卡 / 先拉新消息、补出选项再推 |
+| `托管` / `托管 3h` | 看托管期间做了什么 |
+| `帮助` | 列出全部命令 |
 
 ## 已知限制
 
-- `dbox lark serve` 当前只订阅了 `im.message.receive_v1`（消息事件），所以 `/dbox` 命令和"话题文字
-  回复选项/确认"这条通道在真实环境下是通的。按钮点击对应的 `card.action.trigger` 事件处理逻辑
-  （`dbox/lark/bot.py:handle_card_action`）已经实现并有单测覆盖，但还没有在 `dbox/lark/client.py:listen()`
-  里订阅这个事件类型——也就是说目前点卡片按钮在真实 Lark 客户端里不会触发回调，只有"回复话题文字"
-  这条通道生效。接上 `card.action.trigger` 订阅是后续工作，不在本次开源化范围内。
-- `reply` 类动作只能发到 Lark 话题或 Lark 会话（`dbox/notify/lark.py`）。事项只watch 了邮件
-  （`mail_thread`）时没有能发的通道，动作会报"没有能发到…的通道"并把对应的待确认记录标成 `failed`，
-  不会让监听进程崩掉；自治轮次里这类事项会被归到"需要你决定"，而不是尝试后失败。
-- 回复是**以机器人身份**发出的，不是冒充你本人——对话里显示的是应用的消息。
+- 回复是**以你本人的身份**经 `lark-cli` 发出的（不是机器人代发），所以执行前都要你确认；托管 `B`
+  替你执行回复前要过 [autonomy.md](autonomy.md) 的判定。同一句话 24 小时内不会发给同一个对象第二次。
+- 外部群、带附件的回复开放接口发不了，需要配置 `[send] web_plugin`（见 [config.md](config.md#send)）；
+  没配时如实报失败，事项回到「轮到我」。
+- 卡片和机器人回复的文字目前只有中文。

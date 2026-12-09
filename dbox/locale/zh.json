@@ -61,7 +61,7 @@
   "lark.status.pending": "待确认：{n} 项",
   "lark.status.cards": "已登记卡片：{n} 张",
   "cli.not_implemented": "该子命令尚未实现。",
-  "cmd.autopilot.help": "跑一轮自治处理：刷新 → 生成选项 → 策略允许的直接执行",
+  "cmd.autopilot.help": "跑一轮定时任务（同 dbox autocron）：续跑被打断的执行 → 刷新 → 预生成选项 → 托管 → 推送",
   "opt.autopilot.once.help": "跑一轮就退出（必须显式给出：这条命令会真的执行动作）",
   "opt.autopilot.limit.help": "本轮最多处理多少项（默认 10）",
   "opt.autopilot.dry_run.help": "只推演：不执行动作、不改事项、不发送、不推卡（仍会刷新和生成选项）",

@@ -38,10 +38,7 @@ from dbox.i18n import tr
 from dbox import db as db_mod
 from dbox import fontset as fontset_mod
 from dbox import paths as paths_mod
-from dbox.agents import generate as generate_mod
-from dbox.agents import options as options_mod
 from dbox.lark import cardshot as cardshot_mod
-from dbox.lark import commands as lark_commands
 from dbox.store import Store
 from dbox.tui import app as app_mod
 from dbox.tui import splash as splash_mod
@@ -692,14 +689,13 @@ def _seed_runs(conn, data_dir: Path, now: datetime) -> None:
 
 def _seed_generations(conn, now: datetime) -> None:
     for item_id, (situation, raw_options) in _DEMO_GENERATIONS.items():
-        options = options_mod.normalize(
-            [{"label": title, "why": why, "confidence": 0.9 - 0.1 * i, "actions": actions}
-             for i, (title, why, actions) in enumerate(raw_options)]
-        )
-        generate_mod.cache_put(
-            conn, item_id, "demo", {"summary": situation, "situation": situation},
-            options=options, model="model-a", now=_stamp(now, minutes=5),
-        )
+        # the shape the engine stores (dbox/engine/agent.py cache_put)
+        options = [{"label": title, "why": why, "actions": actions} for title, why, actions in raw_options]
+        conn.execute(
+            "INSERT INTO generations (item_id, basis_hash, kind, summary, situation, options_json, model, created_at) "
+            "VALUES (?, 'demo', 'suggest', ?, ?, ?, 'model-a', ?)",
+            (item_id, situation, situation, json.dumps(options, ensure_ascii=False), _stamp(now, minutes=5)))
+    conn.commit()
 
 
 def _seed_events(conn, now: datetime) -> None:
@@ -784,7 +780,13 @@ def _render_demo_assets(out_dir: str | Path, w: int, h: int) -> int:
         # D01 is the card to illustrate: it has a generation (so the card gets
         # its 一句话说明 and three numbered option buttons) and a watch point
         # (so the 来源 line is a real link rather than 手动添加).
-        card = lark_commands.item_card(store, "D01", conn, cfg)
+        from dbox.engine import core as engine_core, larkd
+
+        demo_item = next(it for it in store.load()["items"] if it["id"] == "D01")
+        latest = db_mod.latest_generation(conn, "D01") or {}
+        card = larkd.decision_card(engine_core, demo_item, {
+            "summary": latest.get("summary"), "situation": latest.get("situation"),
+            "options": [{"label": o["title"], "why": o.get("why")} for o in latest.get("options") or []]})
         conn.close()
 
     if any(img is None for img in (*frames, decision, splash)):

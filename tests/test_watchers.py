@@ -181,3 +181,23 @@ def test_claude_session_missing_path_is_error(tmp_path: Path) -> None:
     watch = Watch(type="claude_session", extra={"sid": "missing", "path": "/nonexistent/x.jsonl"})
     state = watchers.get("claude_session").fetch(watch, _config(claude={"home": str(tmp_path)}))
     assert state.error
+
+
+# ---------- [time] tz instead of a hardcoded +8 ----------
+
+def test_lark_chat_start_time_follows_the_configured_zone(monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(base, "run_command", lambda args, timeout=60: (seen.append(args), (json.dumps({"ok": True, "data": {"messages": []}}), None))[1])
+    for zone, offset in (("UTC", "+00:00"), ("Asia/Tokyo", "+09:00")):
+        watchers.get("lark_chat").fetch(Watch(type="lark_chat", extra={"chat": "oc_1"}), _config(time={"tz": zone}))
+        args = seen[-1]
+        assert args[args.index("--start") + 1].endswith(offset), args
+
+
+def test_lark_task_due_date_follows_the_configured_zone(monkeypatch) -> None:
+    # 2026-12-01 20:00 UTC = 12-02 05:00 in Tokyo
+    payload = {"data": {"task": {"completed_at": "0", "due": {"timestamp": "1796155200000"}, "summary": "s"}}}
+    monkeypatch.setattr(base, "run_command", lambda args, timeout=60: (json.dumps(payload), None))
+    watch = Watch(type="lark_task", extra={"guid": "g1"})
+    assert "截止 12-01" in watchers.get("lark_task").fetch(watch, _config(time={"tz": "UTC"})).summary
+    assert "截止 12-02" in watchers.get("lark_task").fetch(watch, _config(time={"tz": "Asia/Tokyo"})).summary

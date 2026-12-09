@@ -61,7 +61,7 @@
   "lark.status.pending": "pending confirmations: {n}",
   "lark.status.cards": "cards recorded: {n}",
   "cli.not_implemented": "this subcommand is not implemented yet.",
-  "cmd.autopilot.help": "Run one autonomous round: refresh, generate options, run what policy allows",
+  "cmd.autopilot.help": "Run one scheduler round (same as dbox autocron): resume interrupted runs, refresh, pre-generate options, hosted mode, push",
   "opt.autopilot.once.help": "Run a single round and exit (required: this command really acts)",
   "opt.autopilot.limit.help": "How many items to handle this round (default 10)",
   "opt.autopilot.dry_run.help": "Plan only: run no action, change no item, send nothing, push nothing (still refreshes and generates options)",

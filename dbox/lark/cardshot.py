@@ -1,4 +1,4 @@
-"""Rasterizes a card dict (`dbox/lark/cards.py`) into a PNG illustration —
+"""Rasterizes a card dict (`dbox/engine/larkd.py:decision_card`) into a PNG illustration —
 what `dbox lark preview <id> --png` writes, and what the README shows for
 "the Lark version" without anyone having to screenshot their own chat.
 
@@ -25,11 +25,12 @@ from ..i18n import tr
 PILLOW_HINT = tr("渲染 PNG 需要 Pillow（pip install Pillow 或 pipx inject dbox Pillow）", "rendering a PNG needs Pillow (pip install Pillow, or pipx inject dbox Pillow)")
 
 # A Lark header `template` name -> the band colour drawn for it. Lark's own
-# palette isn't published as hex values; these are readable stand-ins that keep
-# the five `cards.KIND_TEMPLATE` kinds visually distinct.
+# palette isn't published as hex values; these are readable stand-ins for the
+# templates the engine's cards use (priority colours, done, confirm).
 TEMPLATE_RGB: dict[str, tuple[int, int, int]] = {
     "blue": (54, 110, 202), "orange": (214, 122, 36), "turquoise": (28, 150, 152),
     "purple": (124, 86, 190), "indigo": (77, 92, 182), "grey": (104, 110, 122),
+    "red": (200, 64, 56), "green": (46, 148, 84),
 }
 BG = (255, 255, 255)
 PAGE = (240, 241, 244)
@@ -65,7 +66,8 @@ def runs(content: str) -> list[tuple[str, str]]:
         if match.group("link") is not None:
             out.append((match.group("link"), "link"))
         elif match.group("fonted") is not None:
-            out.append((match.group("fonted"), "dim" if match.group("color") == "grey" else "body"))
+            # the colour wins over bold inside it: `<font color='grey'>**x**</font>` is grey text
+            out.append((match.group("fonted").replace("**", ""), "dim" if match.group("color") == "grey" else "body"))
         else:
             out.append((match.group("bold"), "strong"))
         cursor = match.end()
@@ -74,10 +76,28 @@ def runs(content: str) -> list[tuple[str, str]]:
     return [(text, style) for text, style in out if text]
 
 
+def flatten(card: dict[str, Any]) -> dict[str, Any]:
+    """The engine's cards (schema 2.0: `body.elements`, markdown nested in
+    column sets) as header + a flat element list; a flat card passes through."""
+    elements: list[dict[str, Any]] = []
+
+    def walk(els: Any) -> None:
+        for el in els or []:
+            if el.get("tag") == "column_set":
+                for col in el.get("columns") or []:
+                    walk(col.get("elements"))
+            elif el.get("tag") in ("markdown", "action"):
+                elements.append(el)
+
+    walk((card.get("body") or {}).get("elements") or card.get("elements"))
+    return {"header": card.get("header") or {}, "elements": elements}
+
+
 def card_blocks(card: dict[str, Any]) -> list[tuple[str, Any]]:
     """The card as drawable blocks, in order: one `("header", title, subtitle,
     template)`, then `("text", runs)` per markdown line and `("buttons",
     [(label, kind)])` per action block."""
+    card = flatten(card)
     header = card.get("header") or {}
     blocks: list[tuple[str, Any]] = [(
         "header",

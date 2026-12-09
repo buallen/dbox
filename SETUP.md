@@ -1,6 +1,6 @@
 # Setting up dbox — instructions for an AI assistant
 
-You are an AI coding assistant (Claude Code, Codex, or similar) and your human asked you to install
+You are an AI coding assistant (Claude Code or similar) and your human asked you to install
 dbox for them. Follow these steps in order. Every step has a check; do not move on until it passes.
 Talk to the human in their language. Ask them only the questions marked **ASK**; decide everything
 else yourself.
@@ -10,12 +10,11 @@ else yourself.
 ```sh
 python3 --version          # needs 3.11+
 pipx --version || python3 -m pip install --user pipx && python3 -m pipx ensurepath
-which claude codex         # at least one must exist: this is the agent dbox will drive
+which claude               # must exist: this is the agent dbox's engine drives
 ```
 
-If neither `claude` (Claude Code) nor `codex` (Codex CLI) is on PATH, stop and tell the human dbox
-needs one of them installed and signed in. You are probably running inside one already — use the
-same one.
+If `claude` (Claude Code) is not on PATH, stop and tell the human dbox needs it installed and signed
+in.
 
 ## 2. Install
 
@@ -31,6 +30,7 @@ dbox --help                # check: prints the command list
 - Which language for the UI — Chinese or English?
 - Their GitHub username, if they review PRs.
 - Their Jira base URL, if they use Jira.
+- Their name as colleagues write it in messages (e.g. "Ada", "Ada Wu") and their work email.
 
 Then run, filling in only what you got:
 
@@ -38,18 +38,27 @@ Then run, filling in only what you got:
 dbox init --json [--lang en] [--github-user NAME] [--jira-url https://example.atlassian.net]
 ```
 
-`dbox init` detects the local agent (Claude Code preferred, else Codex), writes
+`dbox init` detects Claude Code, writes
 `~/.config/dbox/config.toml`, creates the data directory, and prints one JSON line. Check:
 `"ok": true`. If `"ok": false`, read `checks[].hint` for each failed required check, fix it, and
 rerun with `--force`.
 
-The agent runs unattended: Claude with `--permission-mode bypassPermissions`, Codex with
-`--dangerously-bypass-approvals-and-sandbox` (`--yolo`). Mention this to the human in one sentence.
+The agent runs unattended with `--permission-mode bypassPermissions`. Mention this to the human in
+one sentence.
 
-Codex runs with `--ignore-user-config` (personal hooks and MCP servers can wait for a human and hang
-an unattended run). If their `~/.codex/config.toml` sets a custom `model_provider` (a company
-gateway), copy that provider into `[codex] args` as `-c` overrides — see `docs/config.md` — then
-verify with a real call: `dbox add "test" --next "count the lines of /etc/hosts"` and `dbox run <id>`.
+Then add a `[me]` table to `~/.config/dbox/config.toml` with what you got (see `docs/config.md`):
+
+```toml
+[me]
+name = "Ada Wu"
+aliases = ["Ada", "Ada Wu"]
+email = "ada.wu@example.com"
+```
+
+This is how the engine tells their own messages and messages addressed to them from everything else.
+If `lark-cli` is set up (step 4), also set `lark_cli_open_id` to `identities.user.openId` from
+`lark-cli auth status`. Verify with a real call: `dbox add "test" --next "count the lines of /etc/hosts"`
+and `dbox run <id> "count the lines of /etc/hosts"`; `dbox show <id>` lists the report when it is done.
 
 ## 4. Connect message sources
 
@@ -67,8 +76,10 @@ Skip anything the human doesn't use — dbox works with any subset.
 
 ## 5. Keep it fresh
 
-Schedule `dbox refresh` hourly so replies come back on their own:
-macOS → `docs/launchd.md`, Linux → `docs/systemd.md`. Use the real path from `which dbox`.
+Schedule `dbox autocron` hourly so replies come back on their own (it refreshes, pre-generates
+options and resumes interrupted runs): macOS → `docs/launchd.md`, Linux → `docs/systemd.md`. Use the
+real path from `which dbox`. If `lark-cli`, `gh` or `claude` live outside `/usr/bin:/bin`, add their
+directory to `[engine] path` in the config — schedulers start with a short `PATH`.
 
 ## 6. Optional: their own DBox bot on Lark
 
@@ -92,8 +103,9 @@ you guide them one step at a time and do everything else:
    dbox lark push --dry-run      # check: lists what would be sent, no error
    ```
    (`--force` rewrites the config, so repeat the options from step 3.)
-4. Run `dbox lark serve` under launchd/systemd (`docs/launchd.md`, `docs/systemd.md`) so replies on
-   the cards are handled.
+4. Run `dbox lark listen` under launchd/systemd (`docs/launchd.md`, `docs/systemd.md`) so replies on
+   the cards are handled. Replies to people go out as the human themselves through `lark-cli`, and
+   only after they answer `确认` on a confirmation card.
 
 ## 7. Verify and hand over
 

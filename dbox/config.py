@@ -1,8 +1,10 @@
 """TOML-backed config with defaults and `DBOX_*` environment overrides."""
 from __future__ import annotations
 
+import json
 import os
 import tomllib
+from datetime import datetime, tzinfo as _tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -26,40 +28,92 @@ DEFAULTS: dict[str, Any] = {
         # Both empty = no window, i.e. a push goes out whenever it's asked to;
         # `quiet_from` later than `quiet_to` means the window crosses midnight.
         "quiet_from": "", "quiet_to": "",
+        # Chats that are never a source of new items (e.g. your own private chat
+        # with the DBox bot, where you give it commands). List of chat ids.
+        "exclude_chats": [],
+        # A Lark calendar whose events mark public holidays, e.g. "Public Holidays";
+        # events whose summary starts with "(<holiday_tag>)" count as days off, on
+        # which pushes ignore the quiet window. Empty = no holiday lookup.
+        "holiday_calendar": "", "holiday_tag": "",
     },
+    # Who "me" is. The engine recognises my own messages, @mentions of me and
+    # people addressing me by name from these; `lark listen` obeys only
+    # `lark_open_id`. Nothing about the user is hardcoded anywhere else.
+    #   name             how prompts refer to you (e.g. "Ada Wu")
+    #   aliases          how colleagues address you in text ("Ada", "Ada Wu"); used
+    #                    to spot "Ada, can you…" and messages that name you
+    #   email            your work email (its local part also counts as your name)
+    #   role             one line for the prompts, e.g. "engineering lead"
+    #   lark_open_id     your open_id under the DBox bot app (cards are pushed here)
+    #   lark_cli_open_id your open_id as `lark-cli` (user identity) reports it;
+    #                    open_ids differ per app, so this is usually a different id
+    #   github           your GitHub login (whose reviews count as "mine")
+    "me": {"name": "", "aliases": [], "email": "", "role": "",
+           "lark_open_id": "", "lark_cli_open_id": "", "github": ""},
+    # Discovery of new items (`dbox refresh`): mail senders (regexes) never worth
+    # triaging, on top of the built-in no-reply / notification patterns.
+    "discover": {"mail_ignore": []},
+    # The time zone everything is stamped and windowed in: item/run timestamps,
+    # "now" in prompts, the night window of cron/autocron, which failed runs are
+    # recent enough to resume, when a dead run is reaped, Lark query start times.
+    # An IANA name such as "Asia/Singapore"; empty = this machine's local zone.
+    "time": {"tz": ""},
+    # Sending as me. `web_plugin` is a command that sends through another channel
+    # when the Lark API can't (external chats, attachments): JSON on stdin
+    # {chat, text, files, thread_probe, mentions}, last stdout line {"ok", "info"}.
+    # Empty = no such channel; those replies fail with a reason instead.
+    "send": {"web_plugin": ""},
     # Who the agent may answer without asking first (dbox/policy.py:
     # contact_whitelisted). Entries are matched against a reply action's `to`
     # or, when it has none, against every name in the item's `who` field.
     # Empty = nobody, so a fresh install never auto-sends under `balanced`.
     "contacts": {"whitelist": []},
-    "jira": {"base_url": "", "user_cmd": "secret JIRA_USER", "token_cmd": "secret JIRA_API_TOKEN"},
-    "github": {"cli": "gh", "user": ""},
+    # `discover_jql` finds tickets newly assigned to me for `dbox refresh` to triage.
+    "jira": {"base_url": "", "user_cmd": "secret JIRA_USER", "token_cmd": "secret JIRA_API_TOKEN",
+             "discover_jql": ("assignee = currentUser() AND reporter != currentUser() AND statusCategory != Done "
+                              "AND (created >= -26h OR assignee CHANGED TO currentUser() AFTER -26h)")},
+    # `default_org` is prefixed to a bare repo name in `dbox add --pr repo#12`.
+    "github": {"cli": "gh", "user": "", "default_org": ""},
     # `cli` is the executable `dbox run` invokes (see dbox/cli.py:cmd_run) —
     # config-driven like lark.cli/github.cli so a fake command can stand in
     # during tests instead of the real `claude` binary.
     # `permission_mode` is what `dbox run` passes as `--permission-mode`:
     # "bypassPermissions" (default — no permission prompts), or e.g.
     # "acceptEdits" / "default". Option generation runs with no tools at all.
-    "claude": {"home": "~/.claude", "cli": "claude", "permission_mode": "bypassPermissions"},
-    # Codex CLI (OpenAI GPT models), used when the pool is "gpt"
-    # (dbox/agents/backends.py). `sandbox`: "yolo" (default — no sandbox, no
-    # approval prompts, `codex exec --yolo`) or read-only / workspace-write /
-    # danger-full-access.
-    # `ignore_user_config` (default true) runs codex with --ignore-user-config so
-    # personal hooks / MCP servers that wait for a human can't hang an
-    # unattended run; `args` are extra arguments (e.g. a custom provider via -c).
-    "codex": {"cli": "codex", "sandbox": "yolo", "ignore_user_config": True, "args": []},
-    # External execution engine (dbox/engine.py). When `cmd` is set, the TUI
-    # hands every write it would otherwise do itself — executing an option,
-    # close/done/waiting/snooze/restore, generating options, turning typed text
-    # into actions, triggering a refresh — to this command instead: one verb as
-    # the last argv, a JSON payload on stdin, a JSON reply on stdout. Lets an
-    # existing decision-box backend keep owning the data while dbox is only the
-    # front end. Empty = dbox does everything itself.
-    "engine": {"cmd": "", "timeout": 600},
-    # Option generation (dbox/agents/generate.py, `dbox think`): which model
-    # pool to ask, and how long one generation may take before it's killed.
-    "agent": {"pool": "claude", "timeout": 180},
+    # `private_dirs`: running Claude sessions whose working directory is under one
+    # of these are never read by discovery.
+    "claude": {"home": "~/.claude", "cli": "claude", "permission_mode": "bypassPermissions",
+               "private_dirs": []},
+    # Execution engine (dbox/engine/). The TUI hands every write — executing an
+    # option, close/done/waiting/snooze/restore, generating options, turning typed
+    # text into actions, triggering a refresh — to the engine: one verb as the
+    # last argv, a JSON payload on stdin, a JSON reply on stdout. `cmd` empty =
+    # the built-in engine (`python -m dbox engine <verb>`); set it only to plug
+    # in a different backend. `path`: extra directories put in front of PATH for
+    # the commands the engine runs (lark-cli, gh, claude…).
+    "engine": {"cmd": "", "timeout": 600, "path": []},
+    # The agent (dbox/engine/agent.py): `pool` / `timeout` for option generation.
+    # `model` / `light_model`: the model for work someone is waiting on (options,
+    # interpreting what you typed, runs you start) and for unattended work
+    # (triage, background pre-generation, autopilot); empty = the first / second
+    # entry of the pool's `models.<pool>.order`, or the CLI's own default.
+    # `fallback_*`: when Claude is unavailable, rerun through an
+    # Anthropic-compatible endpoint (`fallback_base_url`, `fallback_model`, a
+    # command printing its key in `fallback_key_cmd`); empty = no fallback.
+    # `extra_rules_file`: a local file whose text is appended to every prompt —
+    # your own house rules, kept out of this repository.
+    # `name_aliases`: ["cy=chen yu", …] short names expanded when matching
+    # related items. `run_cwd`: working directory of runs (default <data>/work).
+    # `hosted`: whether the scheduled round (`dbox autocron`) lets the bot act on
+    # items by itself — "off" (default: refresh, options and pushes only),
+    # "safe" (tidy up: notes, next step, status, read-only checks; never sends)
+    # or "full" (also picks the option you would pick and runs it). Empty (the
+    # default) means off too, but an existing data directory is reminded that the
+    # default changed. Turning it on or off in the app (b / B) or over Lark
+    # overrides this until toggled back.
+    "agent": {"pool": "claude", "timeout": 180, "model": "", "light_model": "",
+              "fallback_base_url": "", "fallback_model": "", "fallback_key_cmd": "",
+              "extra_rules_file": "", "name_aliases": [], "run_cwd": "", "hosted": ""},
     # Model pools for dbox/agents/pool.py. Each pool degrades in list order and
     # never substitutes for the other pool unless cross_pool_fallback=true.
     "models": {
@@ -89,6 +143,9 @@ DEFAULTS: dict[str, Any] = {
 }
 
 _ITEM_OVERRIDE_SCHEMA: dict[str, Any] = {"policy": "balanced"}
+
+
+HOSTED_LEVELS = ("off", "safe", "full")
 
 
 class ConfigError(ValueError):
@@ -121,6 +178,95 @@ def _validate(data: dict, defaults: dict = DEFAULTS, prefix: str = "") -> None:
             if not isinstance(value, dict):
                 raise ConfigError(f"{prefix}{key} must be a table")
             _validate(value, defaults[key], prefix=f"{prefix}{key}.")
+        elif f"{prefix}{key}" == "agent.hosted" and value not in ("", *HOSTED_LEVELS):
+            raise ConfigError(f"agent.hosted must be one of {', '.join(HOSTED_LEVELS)}, not {value!r}")
+        elif f"{prefix}{key}" == "time.tz" and value:
+            try:
+                _zone(str(value))
+            except (ValueError, OSError) as exc:
+                raise ConfigError(f"time.tz: unknown time zone {value!r}") from exc
+
+
+def _zone(name: str) -> _tzinfo:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError(name) from exc
+
+
+def _local_zone_name(env=None, localtime: str = "/etc/localtime") -> str:
+    """This machine's IANA zone name: `TZ` (":Area/City" too), else the zone the
+    /etc/localtime link points into; "" when neither names one."""
+    env = os.environ if env is None else env
+    for name in (str(env.get("TZ") or "").lstrip(":"), _link_zone_name(localtime)):
+        if name:
+            try:
+                _zone(name)
+            except (ValueError, OSError):
+                continue
+            return name
+    return ""
+
+
+def _link_zone_name(localtime: str) -> str:
+    try:
+        target = os.path.realpath(localtime) if os.path.islink(localtime) else ""
+    except OSError:
+        return ""
+    i = target.find("zoneinfo/")
+    return target[i + len("zoneinfo/"):] if i >= 0 else ""
+
+
+def local_zone(env=None, localtime: str = "/etc/localtime") -> _tzinfo:
+    """This machine's zone with its DST rules (a ZoneInfo); a fixed offset only
+    when no zone name can be found. Read on every call, so a long-running
+    process follows a change of the machine's zone."""
+    name = _local_zone_name(env, localtime)
+    return _zone(name) if name else datetime.now().astimezone().tzinfo
+
+
+def tzinfo(cfg: dict | None) -> _tzinfo:
+    """The configured `[time] tz`, or this machine's local zone when it is empty
+    (resolved now, not cached: call it when you need the zone)."""
+    name = str(((cfg or {}).get("time") or {}).get("tz") or "").strip()
+    if name:
+        return _zone(name)
+    return local_zone()
+
+
+TZ_MARKER = "meta.json"
+TZ_UNMARKED_WARNING = "旧数据的时间没有时区标记，请在 [time] tz 写明它们用的时区"
+_DATA_FILES = ("items.json", "agent.db")
+
+
+def check_tz_marker(data_dir, cfg: dict | None) -> str | None:
+    """Keeps `<data>/meta.json`'s `tz` — the zone the stamps in this directory are written in.
+
+    A new (or still empty) data directory is marked with `[time] tz`, or the
+    machine's zone when that is empty. Existing data without a marker is marked
+    only when `[time] tz` says which zone it is in; otherwise nothing is guessed
+    and the returned warning is for the caller to print (None = all good)."""
+    box = Path(data_dir).expanduser()
+    marker = box / TZ_MARKER
+    try:
+        meta = json.loads(marker.read_text(encoding="utf-8")) if marker.exists() else {}
+    except (OSError, ValueError):
+        meta = {}
+    if isinstance(meta, dict) and meta.get("tz"):
+        return None
+    configured = str(((cfg or {}).get("time") or {}).get("tz") or "").strip()
+    has_data = any((box / f).exists() for f in _DATA_FILES)
+    if has_data and not configured:
+        return TZ_UNMARKED_WARNING
+    name = configured or _local_zone_name() or datetime.now().astimezone().strftime("%z")
+    try:
+        box.mkdir(parents=True, exist_ok=True)
+        meta = meta if isinstance(meta, dict) else {}
+        marker.write_text(json.dumps({**meta, "tz": name}, ensure_ascii=False) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return None
 
 
 def _merge(defaults: dict, override: dict) -> dict:

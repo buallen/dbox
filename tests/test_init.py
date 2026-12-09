@@ -8,7 +8,7 @@ import tomllib
 
 
 def _bin(tmp_path, *names):
-    """A PATH with fake `claude`/`codex`/… executables only."""
+    """A PATH with fake `claude`/`gh`/… executables only."""
     d = tmp_path / "bin"
     d.mkdir(exist_ok=True)
     for n in names:
@@ -37,12 +37,12 @@ def test_init_picks_claude_when_present_and_writes_a_valid_config(tmp_path):
     assert report["ok"] is True and proc.returncode == 0          # lark-cli / gh missing is optional
 
 
-def test_init_falls_back_to_codex_and_gpt_pool(tmp_path):
-    proc = _run(tmp_path, ["init", "--json", "--model", "gpt-x"], _bin(tmp_path, "codex"))
+def test_init_with_only_codex_installed_asks_for_claude_code(tmp_path):
+    """The engine drives Claude Code only: Codex alone is not enough."""
+    proc = _run(tmp_path, ["init", "--json"], _bin(tmp_path, "codex"))
     report = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert report["agent"] == "codex"
-    cfg = tomllib.loads((tmp_path / "cfg" / "dbox" / "config.toml").read_text())
-    assert cfg["agent"]["pool"] == "gpt" and cfg["models"]["gpt"]["order"] == ["gpt-x"]
+    assert proc.returncode == 2 and report["ok"] is False and "Claude Code" in report["error"]
+    assert not (tmp_path / "cfg" / "dbox" / "config.toml").exists()
 
 
 def test_init_without_any_agent_says_what_to_install(tmp_path):
@@ -63,12 +63,12 @@ def test_init_never_overwrites_without_force(tmp_path):
     assert report["config_written"] is True and "# my edit" not in cfg_file.read_text()
 
 
-def test_doctor_passes_for_a_codex_only_user(tmp_path):
-    path = _bin(tmp_path, "codex")
+def test_doctor_checks_claude_code(tmp_path):
+    path = _bin(tmp_path, "claude")
     _run(tmp_path, ["init", "--json"], path)
     proc = _run(tmp_path, ["doctor"], path)
     assert proc.returncode == 0, proc.stdout
-    assert "agent (codex)" in proc.stdout
+    assert "agent (claude)" in proc.stdout
 
 
 def test_first_launch_sets_itself_up_then_opens_the_ui(tmp_path):

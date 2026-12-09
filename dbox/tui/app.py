@@ -23,7 +23,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +31,6 @@ from .. import __version__
 from .. import bucket as bucket_mod
 from .. import db as db_mod
 from .. import engine as engine_mod
-from ..agents import generate as generate_mod
 from ..agents import options as agent_options
 from ..agents.pool import POOL_NAMES, PoolManager
 from ..models import Item, Status
@@ -40,7 +39,20 @@ from ..watchers import base as watchers_base
 from . import anim, keys, layout, splash, theme, widgets
 from ..i18n import tr
 
-_TZ = timezone(timedelta(hours=8))
+# The config whose `[time] tz` item / run stamps are written in (set when the app
+# starts, see `set_timezone`); empty = this machine's zone, looked up on every
+# call so a long-running screen follows a change of the machine's zone.
+_TZ_CFG: dict = {}
+
+
+def set_timezone(cfg: dict | None) -> None:
+    global _TZ_CFG
+    _TZ_CFG = dict(cfg or {})
+
+
+def _tz():
+    from .. import config as config_mod
+    return config_mod.tzinfo(_TZ_CFG)
 
 # Hours of `interaction_events` behind the header's 今日活动柱.
 SPARK_HOURS = 10
@@ -55,7 +67,7 @@ HEADER_BAR_WIDTH = 10
 
 POOL_LABELS: dict[str, str] = {"claude": "Claude", "gpt": "GPT"}
 
-#  Shared with `dbox/lark/cards.py`'s source links — see `watchers/base.py`.
+#  Defined once in `watchers/base.py`.
 WATCH_LABELS = watchers_base.WATCH_LABELS
 
 TABS: tuple[tuple[str, str], ...] = (
@@ -69,7 +81,7 @@ TABS: tuple[tuple[str, str], ...] = (
 
 
 def _now() -> datetime:
-    return datetime.now(_TZ)
+    return datetime.now(_tz())
 
 
 def _parse_ts(s: str | None) -> datetime | None:
@@ -77,7 +89,7 @@ def _parse_ts(s: str | None) -> datetime | None:
         return None
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
         try:
-            return datetime.strptime(s, fmt).replace(tzinfo=_TZ)
+            return datetime.strptime(s, fmt).replace(tzinfo=_tz())
         except ValueError:
             continue
     return None
@@ -112,7 +124,7 @@ class Run:
     started_at: str | None = None
     finished_at: str | None = None
     # `instruction` titles the detail pane's ▍agent 执行 line; `log_path` is
-    # where `dbox/agents/runner.py` appended this run's step events.
+    # the engine run's stream log (dbox/engine/agent.py), read by `run_steps()`.
     instruction: str | None = None
     log_path: str | None = None
     # Opened in the report view (`App.open_report`). `consumed` means archived;
@@ -156,7 +168,7 @@ class RowVM:
     age: str
     source: str
     run: Run | None = None
-    # The item's last agent-generated options (dbox/agents/generate.py),
+    # The item's last agent-generated options (the engine's suggest step, read via db.latest_generation),
     # snapshotted with the rest of the row so a 150ms frame costs no query.
     # Empty when nothing has been generated for it yet — `options_for()`
     # falls back to the item's own 下一步 only then.
@@ -243,7 +255,7 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
     for raw in data.get("items", []):
         item = Item.from_dict(raw)
         run = _latest_run(conn, item.id)
-        latest = None if conn is None else generate_mod.latest(conn, item.id)
+        latest = None if conn is None else db_mod.latest_generation(conn, item.id)
         tag, label = _tag_of(item, run)
         rows.append(
             RowVM(
@@ -260,7 +272,7 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
         )
     # Stable sorts keep the store order for exact ties. The second pass makes
     # priority the primary key without reversing the recency within each group.
-    oldest = datetime.min.replace(tzinfo=_TZ)
+    oldest = datetime.min.replace(tzinfo=_tz())
     rows.sort(key=lambda row: _parse_ts(row.item.changed_at or row.item.created) or oldest, reverse=True)
     priority_order = {"P0": 0, "P1": 1, "P2": 2}
     rows.sort(key=lambda row: priority_order.get(row.item.priority, len(priority_order)))
@@ -465,8 +477,8 @@ def collect_stats(rows: list[RowVM], conn, cfg: dict[str, Any] | None = None,
         decisions_today=decisions,
         run=run,
         pools=pool_status(cfg),
-        notify_ok=bool((cfg.get("lark") or {}).get("app_id")) or engine_mod.enabled(cfg),
-        notify_via=tr("经执行引擎", "via engine") if engine_mod.enabled(cfg) else "",
+        notify_ok=bool((cfg.get("lark") or {}).get("app_id")),
+        notify_via=tr("经执行引擎", "via engine"),
         watch_points=sum(len(r.item.watch) for r in rows),
         last_refresh=refreshed.strftime("%H:%M") if refreshed else tr("从未", "never"),
         identity=identity_label(cfg),
@@ -501,20 +513,6 @@ def build_ticker(rows: list[RowVM], conn, stats: HeaderStats, limit: int = 6) ->
     if stats.watch_points:
         parts.append(tr(f"刷新 {stats.watch_points} 个跟踪点 · {stats.last_refresh}", f"refreshed {stats.watch_points} watches · {stats.last_refresh}"))
     return "  ·  ".join(parts[:limit])
-
-
-def mutate_status(store: Store, item_id: str, status: str, note: str) -> None:
-    with store.locked():
-        data = store.load(force=True)
-        for raw in data.get("items", []):
-            if raw.get("id") == item_id:
-                raw["status"] = status
-                raw.setdefault("history", []).append(
-                    {"at": _now().strftime("%Y-%m-%d %H:%M"), "by": "tui", "note": note}
-                )
-                raw["changed_at"] = _now().strftime("%Y-%m-%d %H:%M")
-                break
-        store.save(data)
 
 
 # 暂缓（s）提示里的快捷选项，同旧版菜单：1 两小时后、2 明天 9 点、3 三天后、4 下周一 9 点
@@ -675,7 +673,7 @@ def _opt_text(opt: dict[str, Any]) -> str:
 
 def options_for(vm: RowVM) -> list[dict[str, Any]]:
     """The options to offer for this item: what the agent generated
-    (`dbox/agents/generate.py`, snapshotted into `RowVM.options`) and, only
+    (the engine's suggest step, snapshotted into `RowVM.options`) and, only
     when it has never generated any, a single option synthesized from the
     item's own 下一步 so the panel is never empty — press `g` to replace it
     with a real generation."""
@@ -908,50 +906,22 @@ def draw_list(win, vms: list[RowVM], sel: int, label: str, now: float | None = N
 LIST_ROW_STRIDE = 3
 
 _EXPAND_HINT = tr("v 展开：背景 / 链接 / 处理记录", "v expand: background / links / history")
-_STEP_LABELS = {
-    "started": tr("启动 agent", "agent started"),
-    "pool_exhausted": tr("模型池全部冷却中，未启动", "every model in the pool is cooling down; not started"),
-    "finished": tr("执行结束", "run finished"),
-}
-
-
 def run_steps(run: Run | None, data_dir: Path | str | None = None) -> list[tuple[str, str, str]]:
-    """`[(mark, time, label), …]` for the ▍agent 执行 step list, read from the
-    run's own JSONL log written by `dbox/agents/runner.py`.
+    """`[(mark, time, label), …]` for the ▍agent 执行 step list: the tool calls
+    the engine's run has made so far, read from its stream log
+    (`dbox/engine/agent.py:run_trail`, the same steps a resume re-checks).
+    The stream carries no per-step time, so the time column stays empty.
+    A run still in flight gets a trailing `○ 等待结果`."""
+    from ..engine.agent import run_trail
 
-    Only lines in that log's shape (`{"event": …, "at": epoch}`) are used, so a
-    log in some other format (e.g. a raw model stream) yields no steps rather
-    than invented ones. A run still in flight gets a trailing `○ 等待结果`."""
     path = None
     if run is not None and run.log_path:
         path = Path(run.log_path).expanduser()
     elif run is not None and data_dir is not None:
-        path = Path(data_dir).expanduser() / "runs" / f"{run.id}.jsonl"
+        path = Path(data_dir).expanduser() / "runs" / f"run-{run.id}.jsonl"
     if run is None or path is None or not path.exists():
         return []
-
-    steps: list[tuple[str, str, str]] = []
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        name = event.get("event") if isinstance(event, dict) else None
-        if not name:
-            continue
-        at = event.get("at")
-        stamp = datetime.fromtimestamp(at, _TZ).strftime("%H:%M:%S") if isinstance(at, (int, float)) else ""
-        label = _STEP_LABELS.get(name, str(name))
-        if name == "finished" and event.get("status"):
-            label = tr(f"{label}（{event['status']}）", f"{label} ({event['status']})")
-        steps.append((theme.glyph("done"), stamp, label))
+    steps = [(theme.glyph("done"), "", label) for label in run_trail(str(path), 8)]
     if run.status in db_mod.RUN_IN_FLIGHT:
         steps.append((theme.glyph("step_todo"), "", tr("等待结果", "waiting for the result")))
     return steps
@@ -1324,7 +1294,9 @@ class App:
     def __init__(self, store: Store, conn, cfg: dict[str, Any] | None = None) -> None:
         self.store = store
         self.conn = conn
-        self.cfg = cfg or {}
+        # engine calls act on the data this screen shows, whatever else is configured
+        self.cfg = {**(cfg or {}), "data_dir": str(store.data_dir)}
+        set_timezone(self.cfg)
         self.tab = "todo"
         self.sel = 0
         self.mode = "list"
@@ -1337,7 +1309,6 @@ class App:
         self.ticker = ""
         # Item ids with an option generation in flight (see generate_options).
         # Written by worker threads, read by the draw path.
-        self.generating: set[str] = set()
         # Item id -> what an engine call is doing for it (see `_in_background`).
         self.busy: dict[str, str] = {}
         # Item id -> {"text", "options"}: actions the engine made out of what
@@ -1364,8 +1335,7 @@ class App:
         self._worker_messages: list[str] = []
         self._wins: list = []
         self.reload()
-        if engine_mod.enabled(self.cfg):
-            threading.Thread(target=self._query_hosted, daemon=True).start()
+        threading.Thread(target=self._query_hosted, daemon=True).start()
         theme.THEME.setup(((self.cfg.get("ui") or {}).get("theme")) or None)
 
     def reload(self) -> None:
@@ -1384,10 +1354,10 @@ class App:
             anchor = cur.item.id if cur is not None else None
         self.rows = build_rows(self.store, self.conn)
         # Typed decisions waiting for confirmation live in agent.db (so they
-        # survive quitting and show up in the legacy TUI / Lark too); entries
-        # without a gid come from an engine that doesn't persist them.
+        # survive quitting and show up in Lark too); entries without a gid are
+        # local-only (a reply typed with r, waiting for Enter).
         kept = {k: v for k, v in self.interpreted.items() if not v.get("gid")}
-        pending = generate_mod.pending_interprets(self.conn) if self.conn is not None else {}
+        pending = db_mod.pending_interprets(self.conn) if self.conn is not None else {}
         self.interpreted = {**pending, **kept}
         self.rows = [replace(r, tag="pending_confirm", tag_label=tr(f"{theme.glyph('pending')} 待确认", f"{theme.glyph('pending')} pending"))
                      if r.item.id in self.interpreted and r.tag not in ("running",) else r
@@ -1436,7 +1406,7 @@ class App:
             return
         self._last_reap = clock
         try:
-            db_mod.reap_dead_runs(self.conn)
+            db_mod.reap_dead_runs(self.conn, tz=_tz())
         except sqlite3.OperationalError:
             pass  # locked or read-only: the next pass retries
 
@@ -1498,7 +1468,6 @@ class App:
             if self.mode == "decision" and cur is not None:
                 pending = self.interpreted.get(cur.item.id)
                 self.decision_off = draw_decision(right_win, cur, self.decision_sel, now,
-                              generating=cur.item.id in self.generating,
                               options=pending["options"] if pending else None,
                               origin=pending["text"] if pending else "",
                               busy=self.busy.get(cur.item.id, ""),
@@ -1552,7 +1521,7 @@ class App:
                 self.conn.execute("UPDATE runs SET seen=1 WHERE id=?", (cur.run.id,))
                 self.conn.commit()
             if (cur.options_stale and cur.item.id not in self.interpreted
-                    and engine_mod.enabled(self.cfg) and cur.item.id not in self.busy):
+                    and cur.item.id not in self.busy):
                 # 不把人关在转圈的面板里（12-02「这种时候键会卡住没作用」）：后台重出，留在列表
                 if self._regenerate_in_place(cur.item.id):
                     self.mode = "list"
@@ -1623,14 +1592,11 @@ class App:
         if cur is None:
             return
         until = _SNOOZE_CHOICES.get(clean_input(until), clean_input(until))
-        if engine_mod.enabled(self.cfg):
-            if not until:
-                self.message = tr("没有暂缓：要写暂缓到什么时候（如 明天 10:00、周五、3d）", "not snoozed: say until when (e.g. tomorrow 10:00, Friday, 3d)")
-                return
-            self._execute(cur.item.id, {"label": tr(f"暂缓到 {until}", f"snooze until {until}"),
-                                        "actions": [{"type": "snooze", "text": until}]}, tr("暂缓", "snooze"))
+        if not until:
+            self.message = tr("没有暂缓：要写暂缓到什么时候（如 明天 10:00、周五、3d）", "not snoozed: say until when (e.g. tomorrow 10:00, Friday, 3d)")
             return
-        self._mutate(Status.SNOOZED.value, tr("tui 标记暂缓", "tui snoozed") + (tr(f"（到 {until}）", f" (until {until})") if until else ""), tr("暂缓", "snooze"))
+        self._execute(cur.item.id, {"label": tr(f"暂缓到 {until}", f"snooze until {until}"),
+                                    "actions": [{"type": "snooze", "text": until}]}, tr("暂缓", "snooze"))
 
     def _mutate(self, status: str, note: str, label: str = "", remark: str = "") -> None:
         """改状态；`remark` 是 d/w 时顺手补的一句备注（旧版同款，可空）。"""
@@ -1638,12 +1604,8 @@ class App:
         if cur is None:
             return
         remark = clean_input(remark)
-        if engine_mod.enabled(self.cfg):
-            actions = [{"type": "status", "to": status}] + ([{"type": "note", "text": remark}] if remark else [])
-            self._execute(cur.item.id, {"label": label or note, "actions": actions}, label or note)
-            return
-        mutate_status(self.store, cur.item.id, status, note + (tr(f"：{remark}", f": {remark}") if remark else ""))
-        self.reload()
+        actions = [{"type": "status", "to": status}] + ([{"type": "note", "text": remark}] if remark else [])
+        self._execute(cur.item.id, {"label": label or note, "actions": actions}, label or note)
 
     # -- 旧版的单键编辑（r m p e x o a），12-02 按旧版键位补齐 --
 
@@ -1651,17 +1613,7 @@ class App:
         cur = self.current()
         if cur is None:
             return
-        if engine_mod.enabled(self.cfg):
-            self._execute(cur.item.id, {"label": label, "actions": actions}, label)
-            return
-        from ..agents import execute as execute_mod
-        try:
-            execute_mod.run_option_actions(self.store, cur.item.id, {"title": label, "actions": actions},
-                                           handlers={}, actor=execute_mod.ACTOR_USER)
-            self.message = f"✓ {cur.item.id} {label}"
-        except Exception as exc:  # noqa: BLE001
-            self.message = tr(f"✗ {cur.item.id} 没有执行：{exc}", f"✗ {cur.item.id} not run: {exc}")
-        self.reload()
+        self._execute(cur.item.id, {"label": label, "actions": actions}, label)
 
     def reply(self, text: str = "") -> None:
         """r：写回复。不直接发——先放进决策面板给你看一眼，回车才发（发错了收不回）。"""
@@ -1731,28 +1683,12 @@ class App:
         title = title.strip()
         if not title:
             return
-        if engine_mod.enabled(self.cfg):
-            def work() -> str:
-                reply = engine_mod.call(self.cfg, "add", {"title": title}, timeout=60)
-                return (tr(f"✓ {reply.get('message') or '已新建'}", f"✓ {reply.get('message') or 'created'}") if reply.get("ok")
-                        else tr(f"✗ 没有新建：{reply.get('message')}", f"✗ not created: {reply.get('message')}"))
-            self._in_background("+", tr("正在新建…", "Creating…"), work)
-            return
-        with self.store.locked():
-            data = self.store.load(force=True)
-            nums = [int(m.group(1)) for r in data.get("items", [])
-                    for m in [re.fullmatch(r"D(\d+)", str(r.get("id")))] if m]
-            new_id = f"D{max(nums, default=0) + 1:02d}"
-            stamp = _now().strftime("%Y-%m-%d %H:%M")
-            data.setdefault("items", []).append({
-                "id": new_id, "title": title, "kind": "跟进", "priority": "P1", "status": "todo", "who": "",
-                "due": None, "next": "", "context": "", "links": [], "watch": [], "created": stamp,
-                "unread": False, "history": [{"at": stamp, "by": "tui", "note": tr("新建", "new")}]})
-            self.store.save(data)
-        self.message = tr(f"✓ 已新建 {new_id}", f"✓ created {new_id}")
-        self.reload()
 
-    # -- 导航（旧版：h/l 焦点、PgUp/PgDn 翻页、Home/End、[ ] 切分类、v 展开） --
+        def work() -> str:
+            reply = engine_mod.call(self.cfg, "add", {"title": title}, timeout=60)
+            return (tr(f"✓ {reply.get('message') or '已新建'}", f"✓ {reply.get('message') or 'created'}") if reply.get("ok")
+                    else tr(f"✗ 没有新建：{reply.get('message')}", f"✗ not created: {reply.get('message')}"))
+        self._in_background("+", tr("正在新建…", "Creating…"), work)
 
     def focus_detail(self) -> None:
         self.focus = "detail"
@@ -1797,12 +1733,12 @@ class App:
     def decision_page_up(self) -> None:
         self.decision_off = max(self.decision_off - 10, 0)
 
-    # -- engine calls (`[engine] cmd`), always off the UI thread --
+    # -- engine calls (dbox/engine), always off the UI thread --
 
     def _in_background(self, item_id: str, label: str, fn) -> bool:
         """Runs `fn() -> message` in a worker; `self.busy` shows the spinner
         until it's done, then `poll_background` puts the message on screen."""
-        if item_id in self.busy or item_id in self.generating:
+        if item_id in self.busy:
             self.message = tr(f"{item_id} 还在{self.busy.get(item_id) or '生成选项'}，等它结束", f"{item_id} is still busy ({self.busy.get(item_id) or 'generating options'}); wait for it")
             return False
         self.busy[item_id] = label
@@ -1840,27 +1776,19 @@ class App:
 
     def refresh(self) -> None:
         """r：立刻拉一次新消息/状态（后台跑，结果到了屏幕自己会更新）。"""
-        if engine_mod.enabled(self.cfg):
-            # 同步等刷新跑完（引擎里约 1 分钟），结果写明哪些等对方的回到了轮到我
-            def work() -> str:
-                reply = engine_mod.call(self.cfg, "refresh", {}, timeout=480)
-                return ("↻ " + (reply.get("message") or tr("刷新完成", "refresh done"))) if reply.get("ok") \
-                    else tr(f"✗ {reply.get('message') or '刷新失败'}", f"✗ {reply.get('message') or 'refresh failed'}")
-            if self._in_background("*", tr("正在刷新：拉新消息、看等对方的有没有回…", "Refreshing (new messages, replies on waiting items)…"), work):
-                self.message = tr("↻ 正在刷新：拉新消息、看等对方的有没有回（约 1 分钟，可以继续操作）", "↻ Refreshing: new messages and replies on waiting items (about a minute; keep working)")
-            return
-        import subprocess
-        import sys
-        subprocess.Popen([sys.executable, "-m", "dbox", "--data", str(self.store.data_dir), "refresh"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-        self.message = tr("↻ 已在后台刷新，有变化屏幕会自己更新", "↻ refreshing in the background; the screen updates when anything changes")
+        # 同步等刷新跑完（约 1 分钟），结果写明哪些等对方的回到了轮到我
+        def work() -> str:
+            reply = engine_mod.call(self.cfg, "refresh", {}, timeout=480)
+            return ("↻ " + (reply.get("message") or tr("刷新完成", "refresh done"))) if reply.get("ok") \
+                else tr(f"✗ {reply.get('message') or '刷新失败'}", f"✗ {reply.get('message') or 'refresh failed'}")
+        if self._in_background("*", tr("正在刷新：拉新消息、看等对方的有没有回…", "Refreshing (new messages, replies on waiting items)…"), work):
+            self.message = tr("↻ 正在刷新：拉新消息、看等对方的有没有回（约 1 分钟，可以继续操作）", "↻ Refreshing: new messages and replies on waiting items (about a minute; keep working)")
 
     def _cancel_interpret(self, item_id: str) -> None:
         entry = self.interpreted.pop(item_id, None)
         self._interpret_gen[item_id] = self._interpret_gen.get(item_id, 0) + 1
         if entry and entry.get("gid") and self.conn is not None:
-            generate_mod.consume(self.conn, entry["gid"])
+            db_mod.consume_generation(self.conn, entry["gid"])
 
     def _consume_from_worker(self, gid: int | None) -> None:
         """Worker threads can't use `self.conn` (sqlite connections are per thread)."""
@@ -1868,7 +1796,7 @@ class App:
             return
         conn = db_mod.connect(self.store.data_dir)
         try:
-            generate_mod.consume(conn, gid)
+            db_mod.consume_generation(conn, gid)
         finally:
             conn.close()
 
@@ -1965,9 +1893,6 @@ class App:
 
     def toggle_hosted(self, level: str = "safe") -> None:
         """按同一档的键 = 关闭；没托管 = 按这一档打开；开着另一档 = 换到这一档。"""
-        if not engine_mod.enabled(self.cfg):
-            self.message = tr("托管模式需要配置执行引擎（[engine] cmd）", "hosted mode needs an execution engine ([engine] cmd)")
-            return
         current = (self.hosted_level or "safe") if self.hosted_since else ""
         turn_off = current == level
         payload = {"on": False} if turn_off else ({"on": True, "level": "full"} if level == "full" else {"on": True})
@@ -2020,38 +1945,8 @@ class App:
         elif self.mode == "list":
             (self.move_down if down else self.move_up)()
 
-    def _handlers(self, raw_item: dict[str, Any]) -> dict[str, Any]:
-        """执行选中项需要的外部动作处理器：reply 走已配置的通知通道；run 在后台起
-        `dbox run <id>`（与 TUI 退出无关，日志进 runs/）。"""
-        from ..notify import base as notify_base
-
-        channels: list = []
-        lark_cfg = self.cfg.get("lark", {})
-        if lark_cfg.get("app_id") and lark_cfg.get("app_secret_cmd"):
-            from ..lark import client as lark_client
-            from ..notify import lark as notify_lark
-
-            channels = notify_lark.channels_from_config(lark_client.LarkClient(self.cfg))
-        handlers = dict(notify_base.handlers_for(raw_item, channels=channels))
-        data_dir = str(self.store.data_dir)
-        item_id = raw_item.get("id")
-
-        def run_handler(action: dict[str, Any]) -> str:
-            import subprocess
-            import sys
-
-            subprocess.Popen([sys.executable, "-m", "dbox", "--data", data_dir, "run", item_id],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
-            return tr(f"已派 agent：{action.get('text') or action.get('instruction') or ''}", f"agent dispatched: {action.get('text') or action.get('instruction') or ''}").rstrip("：")
-
-        handlers["run"] = run_handler
-        return handlers
-
     def confirm_option(self) -> None:
         """回车：执行决策面板里选中的选项。这是用户本人的明确选择，不再走自治策略。"""
-        from ..agents import execute as execute_mod
-
         cur = self.current()
         if cur is None:
             return
@@ -2063,104 +1958,43 @@ class App:
         if not opt.get("actions"):
             self.message = tr("这个选项没有可执行的动作：按 i 自己写决定，或按 g 重新出选项", "this option has no actions: press i to write your decision, or g for new options")
             return
-        if engine_mod.enabled(self.cfg):
-            pending = self.interpreted.get(cur.item.id)
-            self._execute(cur.item.id, {"label": _opt_text(opt), "actions": opt["actions"]},
-                          _opt_text(opt), origin=pending["text"] if pending else "",
-                          gid=pending.get("gid") if pending else None)
-            return
-        raw = next((r for r in self.store.load(force=True).get("items", []) if r.get("id") == cur.item.id), None)
-        if raw is None:
-            self.message = tr(f"找不到 {cur.item.id}", f"{cur.item.id} not found")
-            return
-        try:
-            results = execute_mod.run_option_actions(
-                self.store, cur.item.id, opt, handlers=self._handlers(raw), actor=execute_mod.ACTOR_USER)
-        except Exception as exc:  # noqa: BLE001 - 任何失败都要留在屏幕上，而不是静默
-            self.message = tr(f"✗ {cur.item.id} 没有执行：{exc}", f"✗ {cur.item.id} not run: {exc}")
-            return
-        done = "；".join(r for r in results if r) or _opt_text(opt)
-        self.message = tr(f"✓ {cur.item.id} 已执行：{done}", f"✓ {cur.item.id} done: {done}")
-        self.mode = "list"
-        self.reload()
+        pending = self.interpreted.get(cur.item.id)
+        self._execute(cur.item.id, {"label": _opt_text(opt), "actions": opt["actions"]},
+                      _opt_text(opt), origin=pending["text"] if pending else "",
+                      gid=pending.get("gid") if pending else None)
 
     def close_item(self) -> None:
         """0：关闭此项（不发任何消息，可在「已结束」里找回后按 t 恢复）。"""
         cur = self.current()
         if cur is None:
             return
-        if engine_mod.enabled(self.cfg):
-            self._execute(cur.item.id, {"label": tr("关闭此项", "close this item"), "actions": [{"type": "status", "to": "done"}]},
-                          tr("关闭此项（按 t 可恢复）", "close this item (t restores it)"))
-            return
-        mutate_status(self.store, cur.item.id, Status.DONE.value, tr("tui 0 关闭此项", "tui 0 close this item"))
-        self.message = tr(f"✓ {cur.item.id} 已关闭", f"✓ {cur.item.id} closed")
-        self.mode = "list"
-        self.reload()
+        self._execute(cur.item.id, {"label": tr("关闭此项", "close this item"), "actions": [{"type": "status", "to": "done"}]},
+                      tr("关闭此项（按 t 可恢复）", "close this item (t restores it)"))
 
     # -- option generation (`g`) --
 
     def generate_options(self) -> None:
-        """Asks the agent for this item's options, in a worker thread so the
-        frame loop keeps animating; the decision panel shows its loading
-        state for as long as the item is in `self.generating`."""
+        """g：让 agent 现在重出这一项的选项（后台跑，好了在状态行提示）。"""
         cur = self.current()
         if cur is None:
             return
         item_id = cur.item.id
-        if engine_mod.enabled(self.cfg):
-            if item_id in self.busy:
-                # Refused before cancelling anything: an `i` still running for
-                # this item is not abandoned just because g was pressed too early.
-                self.message = tr(f"{item_id} 还在{self.busy[item_id]}，等它结束", f"{item_id} is still busy ({self.busy[item_id]}); wait for it")
-                return
-            self._cancel_interpret(item_id)
-
-            def work() -> str:
-                reply = engine_mod.call(self.cfg, "suggest", {"item_id": item_id})
-                return (tr(f"● {item_id} {reply.get('message') or '新选项已就绪'}", f"● {item_id} {reply.get('message') or 'new options are ready'}") if reply.get("ok")
-                        else tr(f"✗ {item_id} 生成失败：{reply.get('message')}", f"✗ {item_id} option generation failed: {reply.get('message')}"))
-
-            if self._in_background(item_id, tr("正在生成选项…", "Generating options…"), work):
-                self.mode = "list"
-                self.decision_sel = 0
-                self.message = tr(f"{item_id} 正在生成选项，先处理别的，好了会提示", f"{item_id} is generating options; carry on, you'll be told when it's ready")
+        if item_id in self.busy:
+            # Refused before cancelling anything: an `i` still running for
+            # this item is not abandoned just because g was pressed too early.
+            self.message = tr(f"{item_id} 还在{self.busy[item_id]}，等它结束", f"{item_id} is still busy ({self.busy[item_id]}); wait for it")
             return
-        if item_id in self.generating:
-            self.message = tr(f"{item_id} 正在生成选项…", f"{item_id} generating options…")
-            return
-        self.generating.add(item_id)
-        self.mode = "decision"
-        self.decision_sel = 0
-        self.message = tr(f"{item_id} 正在生成选项…", f"{item_id} generating options…")
-        threading.Thread(target=self._generate_worker, args=(item_id,), daemon=True).start()
+        self._cancel_interpret(item_id)
 
-    def _generate_worker(self, item_id: str) -> None:
-        """Worker body. Opens its own sqlite connection: `self.conn` belongs
-        to the thread that created it, and the generation writes a row."""
-        message = ""
-        try:
-            raw = next((r for r in self.store.load(force=True).get("items", [])
-                        if r.get("id") == item_id), None)
-            if raw is None:
-                message = tr(f"事项 {item_id} 不存在", f"item {item_id} does not exist")
-            else:
-                conn = db_mod.connect(self.store.data_dir)
-                try:
-                    result = generate_mod.generate(conn, raw, data_dir=self.store.data_dir, config=self.cfg)
-                finally:
-                    conn.close()
-                if result["status"] in ("ok", "cached"):
-                    message = tr(f"{item_id} 有 {len(result['options'])} 个选项可选", f"{item_id} has {len(result['options'])} options")
-                else:
-                    message = tr(f"{item_id} 生成失败：{result.get('error') or result['status']}", f"{item_id} option generation failed: {result.get('error') or result['status']}")
-        except Exception as exc:  # noqa: BLE001 - a worker crash must not kill the TUI
-            message = tr(f"{item_id} 生成失败：{exc}", f"{item_id} option generation failed: {exc}")
-        finally:
-            self.generating.discard(item_id)
-            if message:
-                self._worker_messages.append(message)
-            self._dirty = True
+        def work() -> str:
+            reply = engine_mod.call(self.cfg, "suggest", {"item_id": item_id})
+            return (tr(f"● {item_id} {reply.get('message') or '新选项已就绪'}", f"● {item_id} {reply.get('message') or 'new options are ready'}") if reply.get("ok")
+                    else tr(f"✗ {item_id} 生成失败：{reply.get('message')}", f"✗ {item_id} option generation failed: {reply.get('message')}"))
+
+        if self._in_background(item_id, tr("正在生成选项…", "Generating options…"), work):
+            self.mode = "list"
+            self.decision_sel = 0
+            self.message = tr(f"{item_id} 正在生成选项，先处理别的，好了会提示", f"{item_id} is generating options; carry on, you'll be told when it's ready")
 
     def poll_background(self) -> bool:
         """Picks up whatever a finished worker left behind (new options are in
@@ -2182,11 +2016,8 @@ class App:
         cur = self.current()
         if not text or cur is None:
             return
-        if not engine_mod.enabled(self.cfg):
-            self.message = tr("自己写决定需要配置执行引擎（[engine] cmd）；现在可以按 g 让 agent 出选项", "typing your own decision needs an execution engine ([engine] cmd); press g for agent options")
-            return
         item_id = cur.item.id
-        if item_id in self.busy or item_id in self.generating:
+        if item_id in self.busy:
             # Refuse before touching the generation counter: bumping it here
             # would mark the call that is still running as abandoned.
             self.message = tr(f"{item_id} 还在{self.busy.get(item_id) or '生成选项'}，等它结束", f"{item_id} is still busy ({self.busy.get(item_id) or 'generating options'}); wait for it")
@@ -2526,7 +2357,7 @@ def _run_loop(stdscr, app: "App", timeout: int, need_draw: bool) -> None:
     while app.running:
         if app.poll_background():
             need_draw = True
-        busy = bool(app.generating or app.busy)
+        busy = bool(app.busy)
         # Only re-armed when it actually changes. A static loop wakes every
         # IDLE_POLL_MS only to look for data written by another process; it
         # redraws on those wake-ups only when something actually changed.

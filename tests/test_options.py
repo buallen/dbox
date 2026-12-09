@@ -69,33 +69,3 @@ def test_non_dict_entries_are_ignored() -> None:
     out = options.normalize(["not a dict", {"label": "有效"}, 42])
     assert len(out) == 1
     assert out[0]["title"] == "有效"
-
-
-def test_describe_action_shows_the_reply_draft_itself() -> None:
-    assert options.describe_action({"type": "reply", "text": "就按这个方案来。"}) == "回复「就按这个方案来。」"
-
-
-def test_describe_action_matches_the_wording_execute_writes_to_history() -> None:
-    # dbox/agents/execute.py:_apply_store_action() writes these same phrases
-    # after the fact; preview and history must read as one sentence.
-    assert options.describe_action({"type": "status", "to": "done"}) == "状态改为 done"
-    assert options.describe_action({"type": "next", "text": "找人核对口径"}) == "下一步改为 找人核对口径"
-    assert options.describe_action({"type": "snooze", "text": "下周一"}) == "暂缓至 下周一"
-    assert options.describe_action({"type": "priority", "to": "P0"}) == "优先级改为 P0"
-    assert options.describe_action({"type": "due", "text": "2026-12-08"}) == "截止日改为 2026-12-08"
-
-
-def test_describe_action_tolerates_junk() -> None:
-    assert options.describe_action(None) == ""
-    assert options.describe_action({}) == ""
-    assert options.describe_action({"type": "reply"}) == "回复"
-    # A type this package no longer generates can still sit in a legacy row.
-    assert options.describe_action({"type": "shell", "text": "ls"}) == "shell：ls"
-
-
-def test_describe_actions_joins_an_option_s_whole_action_list() -> None:
-    assert options.describe_actions([
-        {"type": "reply", "text": "收到"}, {"type": "status", "to": "done"},
-    ]) == "回复「收到」 · 状态改为 done"
-    assert options.describe_actions([]) == ""
-    assert options.describe_actions(None) == ""

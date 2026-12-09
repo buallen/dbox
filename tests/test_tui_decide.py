@@ -1,4 +1,8 @@
-"""决策面板真的能执行：回车执行选中项、0 关闭此项、列表数字直达决策（12-02 反馈「右边选项点了没用」）。"""
+"""决策面板真的能执行：回车执行选中项、0 关闭此项、列表数字直达决策（12-02 反馈「右边选项点了没用」）。
+
+执行走真正的内置引擎（子进程 `python -m dbox engine execute`），配置目录指向测试自己的空目录。"""
+import time
+
 from dbox import cli
 from dbox import db as db_mod
 from dbox.store import Store
@@ -8,14 +12,23 @@ from dbox.tui import keys
 
 def _app(tmp_path, monkeypatch, options):
     monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))   # the engine subprocess reads no real config
     store = Store(tmp_path)
     store.save({"version": 1, "last_refresh": None,
-                "items": [{"id": "D01", "title": "示例事项", "status": "todo", "next": "回复对方",
+                "items": [{"id": "D01", "title": "示例事项", "status": "todo", "priority": "P1", "next": "回复对方",
                            "watch": [], "watch_state": {}, "history": []}]})
     conn = db_mod.connect(tmp_path)
     app = app_mod.App(store, conn, {})
     monkeypatch.setattr(app_mod, "options_for", lambda vm: options)
     return app, store
+
+
+def _settle(app, timeout=60.0):
+    deadline = time.time() + timeout
+    while app.busy and time.time() < deadline:
+        time.sleep(0.05)
+    assert not app.busy, f"engine call still running: {app.busy}"
+    app.poll_background()
 
 
 def test_enter_runs_selected_option(tmp_path, monkeypatch):
@@ -25,6 +38,7 @@ def test_enter_runs_selected_option(tmp_path, monkeypatch):
     app.choose_option(1)
     assert app.mode == "decision" and app.decision_sel == 1
     app.confirm_option()
+    _settle(app)
     item = store.load(force=True)["items"][0]
     assert item["status"] == "waiting"
     assert app.mode == "list" and app.message.startswith("✓ D01 已执行")
@@ -43,6 +57,7 @@ def test_failed_action_is_reported_on_screen(tmp_path, monkeypatch):
     app, store = _app(tmp_path, monkeypatch, opts)
     app.open_decision()
     app.confirm_option()
+    _settle(app)
     assert app.message.startswith("✗ D01 没有执行")
     assert store.load(force=True)["items"][0]["status"] == "todo"
 
@@ -50,9 +65,10 @@ def test_failed_action_is_reported_on_screen(tmp_path, monkeypatch):
 def test_zero_closes_item(tmp_path, monkeypatch):
     app, store = _app(tmp_path, monkeypatch, [])
     app.close_item()
+    _settle(app)
     item = store.load(force=True)["items"][0]
     assert item["status"] == "done"
-    assert item["history"][-1]["note"] == "tui 0 关闭此项"
+    assert any("关闭此项" in h["note"] for h in item["history"])
 
 
 def test_decision_keys_are_bound():

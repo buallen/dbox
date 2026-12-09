@@ -13,20 +13,22 @@ import pytest
 
 pytest.importorskip("PIL", reason="Pillow is only needed to rasterize card illustrations")
 
-from dbox.lark import cards, cardshot  # noqa: E402 - after the Pillow skip
+from dbox.engine import core as engine_core  # noqa: E402 - after the Pillow skip
+from dbox.engine import larkd  # noqa: E402
+from dbox.lark import cardshot  # noqa: E402
 
 ITEM = {
     "id": "D12", "title": "核对发布清单", "kind": "回复", "priority": "P1", "status": "todo",
-    "next": "跟产品确认范围", "due": "2026-12-05",
+    "next": "跟产品确认范围", "due": "2026-12-05", "who": "Alice",
     "watch": [{"type": "gh_pr", "repo": "example/app", "number": 12}],
 }
 
 
 def _card() -> dict:
-    return cards.build_item_card(ITEM, [
-        {"title": "照方案走", "recommended": True, "reason": "对方已经点头", "confidence": 0.8},
-        {"title": "再问一轮", "reason": "细节还没定"},
-    ], summary="对方已经回了，等你点头")
+    """The card the engine pushes (schema 2.0, markdown inside column sets)."""
+    return larkd.decision_card(engine_core, ITEM, {
+        "summary": "对方已经回了，等你点头", "situation": "等你拍板",
+        "options": [{"label": "照方案走", "why": "对方已经点头"}, {"label": "再问一轮", "why": "细节还没定"}]})
 
 
 def test_runs_decodes_bold_grey_and_links() -> None:
@@ -45,11 +47,10 @@ def test_card_blocks_keep_the_header_and_every_button() -> None:
     blocks = cardshot.card_blocks(_card())
     kind, (title, subtitle, template) = blocks[0]
     assert kind == "header"
-    assert title == "P1 · D12 · 回复" and "截止 2026-12-05" in subtitle
-    assert template == cards.KIND_TEMPLATE["回复"]
-    labels = [label for k, buttons in blocks if k == "buttons" for label, _ in buttons]
-    assert labels == ["1 照方案走", "2 再问一轮", cards.CLOSE_LABEL, cards.SNOOZE_LABEL]
-    assert [kind for kind, _ in blocks].count("buttons") == 1
+    assert title == "D12 · 核对发布清单" and "截止 2026-12-05" in subtitle
+    assert template == larkd.PRI_TEMPLATE["P1"]
+    text = ["".join(t for t, _ in runs) for k, runs in blocks if k == "text"]
+    assert "1. 照方案走" in text and "2. 再问一轮" in text and "0. 关闭此项" in text
 
 
 def test_wrap_breaks_long_cjk_text_into_several_lines() -> None:
@@ -82,7 +83,7 @@ def test_render_paints_the_kind_colour_in_the_header_band(tmp_path: Path) -> Non
 
     out = cardshot.render(_card(), tmp_path / "card.png")
     colors = {rgb for _n, rgb in Image.open(out["path"]).convert("RGB").getcolors(maxcolors=1 << 20)}
-    assert cardshot.TEMPLATE_RGB[cards.KIND_TEMPLATE["回复"]] in colors
+    assert cardshot.TEMPLATE_RGB[larkd.PRI_TEMPLATE["P1"]] in colors
 
 
 def test_render_draws_text_not_an_empty_card(tmp_path: Path) -> None:
@@ -116,9 +117,11 @@ def test_render_without_pillow_says_how_to_install_it(
         cardshot.render(_card(), tmp_path / "card.png")
 
 
-def test_a_list_card_renders_too(tmp_path: Path) -> None:
-    """`/dbox list` cards go through the same renderer — the docs show one."""
-    card = cards.build_list_card([(cards.GROUP_MINE, [ITEM]), (cards.GROUP_WAITING, [])])
+def test_a_flat_card_with_buttons_renders_too(tmp_path: Path) -> None:
+    card = {"header": {"title": {"content": "列表"}, "template": "blue"},
+            "elements": [{"tag": "markdown", "content": "**轮到我** D12"},
+                         {"tag": "action", "actions": [{"text": {"content": "打开"}, "type": "primary"}]}]}
+    assert ("buttons", [("打开", "primary")]) in cardshot.card_blocks(card)
     assert cardshot.render(card, tmp_path / "list.png")["path"].exists()
 
 
@@ -188,3 +191,7 @@ def test_env_var_pins_the_font(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         assert pinned_label.endswith("#0")
     else:  # env points at a file this machine doesn't have: fall through, don't crash
         assert pinned_label == label
+
+
+def test_bold_inside_grey_font_drops_the_markers() -> None:
+    assert cardshot.runs("<font color='grey'>在卡下**回复到话题**：1</font>") == [("在卡下回复到话题：1", "dim")]

@@ -43,9 +43,9 @@ ID_PATTERNS = {
 # checks the working tree against this set, so a new placeholder trips the
 # task's own pytest instead of only the final audit.
 SAFE_FIXTURE_IDS = {
-    "oc_shared",            # tests/test_refresh.py: two items watching one chat
+    "oc_shared",            # the removed tests/test_refresh.py (still in git history)
     "ou_stranger",          # tests/test_policy.py: a contact *not* whitelisted
-    "ou_teammate",          # tests/test_autopilot.py: the whitelisted contact
+    "ou_teammate",          # the removed tests/test_autopilot.py (still in git history)
     "ou_example",           # docs/config.md, docs/autonomy.md: whitelist example
     # The docs' earlier placeholder, still in git history. Spelled in two
     # halves so this file itself doesn't trip the publish-time literal grep.

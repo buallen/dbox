@@ -317,7 +317,7 @@ def test_demo_env_seeds_everything_the_dashboard_reads(tmp_path):
         assert statuses["D05"] == shot.db_mod.RUN_DONE             # ● 新报告
         assert statuses["D07"] == shot.db_mod.RUN_FAILED           # ✗ 执行失败
         assert conn.execute("SELECT COUNT(*) FROM interaction_events").fetchone()[0] == sum(shot._DEMO_ACTIVITY)
-        assert len(shot.generate_mod.latest_options(conn, "D01")) == 3
+        assert len(shot.db_mod.latest_generation(conn, "D01")["options"]) == 3
         running_id = conn.execute(
             "SELECT id FROM runs WHERE item_id='D01' AND status=? ", (shot.db_mod.RUN_RUNNING,)
         ).fetchone()[0]

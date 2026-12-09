@@ -1,9 +1,8 @@
-"""CLI subcommand tests: add/list/run/lark status/doctor.
+"""CLI subcommand tests: add/list/run/lark/doctor and the engine pass-throughs.
 
-`dbox run` must never shell out to the real `claude` binary during tests —
-the project forbids nested `claude` invocations from the test/CI process —
-so every test exercising it overrides `claude.cli` (dbox/config.py) to
-`/bin/echo`, a harmless stand-in that ignores stdin and always exits 0.
+Nothing here may start a real model call or reach Lark: runs are launched
+through a patched `agent.launch_run`, and every push test is a dry run or
+has `send_card` patched.
 """
 from __future__ import annotations
 
@@ -155,215 +154,158 @@ def test_list_human_output_when_no_items(tmp_path: Path, capsys) -> None:
     assert capsys.readouterr().out.strip() != ""
 
 
+def test_run_without_instruction_says_what_to_write(tmp_path: Path, capsys) -> None:
+    _store_with(tmp_path, [{"id": "D01", "title": "跟进一下", "status": "todo", "next": "核实一下"}])
+    assert _run_cli(["--data", str(tmp_path), "run", "D01"]) == 2
+    assert "dbox run" in capsys.readouterr().out
+
+
 def test_run_unknown_item_fails(tmp_path: Path, capsys) -> None:
     _store_with(tmp_path, [])
-    rc = _run_cli(["--data", str(tmp_path), "run", "D99"])
+    rc = _run_cli(["--data", str(tmp_path), "run", "D99", "看一下"])
     assert rc == 1
-    assert "D99" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "D99" in captured.out + captured.err
 
 
-def test_run_pool_exhausted_never_spawns_claude(tmp_path: Path, capsys) -> None:
-    """No models configured (the default) -> pool_exhausted, and the run
-    row reflects that without ever touching a subprocess."""
-    _store_with(tmp_path, [{"id": "D01", "title": "跟进一下", "status": "todo", "next": "核实一下"}])
-    rc = _run_cli(["--data", str(tmp_path), "run", "D01"])
-    assert rc == 1
-    out = capsys.readouterr().out
-    assert "pool_exhausted" in out
-
-    conn = db_mod.connect(tmp_path)
-    row = conn.execute("SELECT * FROM runs WHERE item_id='D01'").fetchone()
-    # The row speaks the readers' vocabulary (dbox/db.py), with the runner's
-    # own word kept as the 上次失败 reason the detail pane prints.
-    assert row["status"] == db_mod.RUN_FAILED
-    assert row["error"] == "模型池全部冷却中"
-    conn.close()
-
-    item = Store(tmp_path).load(force=True)["items"][0]
-    assert "pool_exhausted" in item["history"][-1]["note"]
-
-
-def test_run_with_configured_model_runs_via_claude_cli_config(
+def test_run_records_the_run_and_launches_it_in_the_background(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """A configured model pool is honored, and the executable it shells
-    out to comes from config (`claude.cli`) rather than a literal
-    `"claude"` — here overridden to `/bin/echo` so the test never invokes
-    the real `claude` CLI."""
-    config_dir = tmp_path / "cfg"
-    config_dir.mkdir()
-    config_path = config_dir / "config.toml"
-    config_path.write_text(
-        '[claude]\ncli = "/bin/echo"\n[models.claude]\norder = ["fake-model"]\n', encoding="utf-8"
-    )
-    monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
+    """`dbox run` takes the same path as choosing a 派 agent option: a runs row,
+    a history note, and a detached process — never a model call in-process."""
+    from dbox.engine import agent
 
-    data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "跟进一下", "status": "todo", "next": "核实一下"}])
-    rc = _run_cli(["--data", str(data_dir), "run", "D01"])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "ok" in out
-
-    conn = db_mod.connect(data_dir)
-    row = conn.execute("SELECT * FROM runs WHERE item_id='D01'").fetchone()
-    assert row["status"] == db_mod.RUN_DONE
-    assert row["error"] is None
-    assert row["model"] == "fake-model"
-    assert row["finished_at"]
+    launched: list[int] = []
+    monkeypatch.setattr(agent, "launch_run", lambda rid, dbox_path=None: launched.append(rid))
+    _store_with(tmp_path, [{"id": "D01", "title": "跟进一下", "status": "todo", "priority": "P1", "next": "核实一下"}])
+    rc = _run_cli(["--data", str(tmp_path), "run", "1", "核对", "线上配置"])
+    assert rc == 0 and len(launched) == 1
+    conn = db_mod.connect(tmp_path)
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (launched[0],)).fetchone()
     conn.close()
+    assert row["item_id"] == "D01" and row["instruction"] == "核对 线上配置"
+    notes = [h["note"] for h in Store(tmp_path).load(force=True)["items"][0]["history"]]
+    assert any(f"run {launched[0]}" in n for n in notes)
 
-    item = Store(data_dir).load(force=True)["items"][0]
-    assert "run" in item["history"][-1]["note"]
+
+def _card_text(card: dict) -> str:
+    return json.dumps(card, ensure_ascii=False)
 
 
 def test_lark_preview_links_jira_with_the_configured_base_url(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """`preview` has to build the card with the same config `push`/`serve`
-    use; without it a watched Jira key previewed as plain text and the
-    preview silently disagreed with what would actually be sent."""
+    """`preview` builds the card with the same config `push` uses."""
     config_path = tmp_path / "config.toml"
     config_path.write_text('[jira]\nbase_url = "https://jira.example/"\n', encoding="utf-8")
     monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
 
     data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo",
+    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "priority": "P1",
                             "watch": [{"type": "jira", "key": "ABC-1"}]}])
     rc = _run_cli(["--data", str(data_dir), "lark", "preview", "D01", "--json"])
     assert rc == 0
-    card = json.loads(capsys.readouterr().out)
-    assert any("https://jira.example/browse/ABC-1" in e.get("content", "") for e in card["elements"])
+    assert "https://jira.example/browse/ABC-1" in _card_text(json.loads(capsys.readouterr().out))
 
 
-class _FakeLarkClient:
-    """Records cards instead of sending them. Installed over `cli._lark_client`
-    so an `--lark` round never touches the network."""
+def _capture_core(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    from dbox.engine import core
 
-    def __init__(self) -> None:
-        self.sent: list[tuple[str, dict]] = []
-
-    def send_card(self, receive_id, card):
-        self.sent.append((receive_id, card))
-        return f"om_{len(self.sent)}", None
+    calls: list[list[str]] = []
+    monkeypatch.setattr(core, "main", lambda argv=None: calls.append(list(argv)))
+    return calls
 
 
-def _lark_configured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _FakeLarkClient:
-    config_path = tmp_path / "config.toml"
-    config_path.write_text(
-        '[lark]\napp_id = "cli_example"\napp_secret_cmd = "echo secret"\nuser_id = "ou_me"\n',
-        encoding="utf-8")
-    monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
-    client = _FakeLarkClient()
-    monkeypatch.setattr(cli, "_lark_client", lambda cfg: client)
-    return client
+def test_autopilot_once_is_one_scheduler_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _capture_core(monkeypatch)
+    _store_with(tmp_path, [])
+    assert _run_cli(["--data", str(tmp_path), "autopilot"]) == 2        # --once is required
+    assert _run_cli(["--data", str(tmp_path), "autopilot", "--once"]) == 0
+    assert _run_cli(["--data", str(tmp_path), "autopilot", "--once", "--dry-run", "--limit", "3"]) == 0
+    assert calls == [["autocron"], ["auto", "3", "--dry"]]
 
 
-def test_autopilot_lark_round_pushes_what_it_could_not_decide(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    """An autopilot round that leaves an item undecided owes you a card: with
-    nothing pushed, "需要你决定 1 项" was visible only to whoever happened to
-    read the timer's log."""
-    client = _lark_configured(tmp_path, monkeypatch)
+def test_engine_pass_through_commands_keep_their_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _capture_core(monkeypatch)
+    _store_with(tmp_path, [])
+    _run_cli(["--data", str(tmp_path), "auto", "2", "--dry", "--full"])
+    _run_cli(["--data", str(tmp_path), "refresh", "D01", "--dry-run"])
+    _run_cli(["--data", str(tmp_path), "snooze", "D01", "2h", "等回复"])
+    assert calls == [["auto", "2", "--dry", "--full"], ["refresh", "D01", "--dry-run"],
+                     ["snooze", "D01", "2h", "等回复"]]
+
+
+def test_engine_exit_message_is_a_line_not_a_traceback(tmp_path: Path, capsys) -> None:
+    _store_with(tmp_path, [])
+    assert _run_cli(["--data", str(tmp_path), "show", "D42"]) == 1
+    assert "D42" in capsys.readouterr().err
+
+
+def _with_options(data_dir: Path, item_id: str = "D01") -> None:
+    """Caches one option set for the item, the way pre-generation would."""
+    from dbox.engine import agent, conf
+
+    conf.configure(config_mod.load(), data_dir)
+    it = Store(data_dir).load(force=True)["items"][0]
+    agent.cache_put(item_id, agent.basis(it), {"summary": "要确认范围", "situation": "等产品回复",
+                                               "options": [{"label": "催一下产品", "actions": []}]},
+                    "suggest", None, now_ts="2026-12-01 10:00")
+
+
+def test_lark_push_dry_run_lists_the_cards_and_sends_nothing(tmp_path: Path, capsys) -> None:
+    """A dry run needs no credentials and no open_id — it is the way to see
+    what a timer would send before configuring anything."""
     data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "next": "跟产品确认范围"}])
-
-    rc = _run_cli(["--data", str(data_dir), "autopilot", "--once", "--no-refresh", "--no-think", "--lark"])
-    assert rc == 0
-    assert [receiver for receiver, _ in client.sent] == ["ou_me"]
-    assert client.sent[0][1]["header"]["title"]["content"].endswith("D01")
-    assert "D01" in capsys.readouterr().out
-
-
-def test_autopilot_lark_round_does_not_repush_the_same_card_next_round(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    """A timer runs this every few minutes; the dedup in `dbox/lark/push.py` is
-    what keeps that from becoming one card per run."""
-    client = _lark_configured(tmp_path, monkeypatch)
-    data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "next": "跟产品确认范围"}])
-    argv = ["--data", str(data_dir), "autopilot", "--once", "--no-refresh", "--no-think", "--lark"]
-    _run_cli(argv)
-    _run_cli(argv)
-    assert len(client.sent) == 1
-
-
-@pytest.mark.parametrize("lark_config, expected", [
-    # Credentials good enough to build a client, but nobody to push to.
-    ('[lark]\napp_id = "cli_example"\napp_secret_cmd = "echo secret"\n', "lark.user_id"),
-    # A quiet-hours typo: `push()` raises before it looks at anything else.
-    ('[lark]\napp_id = "cli_example"\napp_secret_cmd = "echo secret"\nuser_id = "ou_me"\n'
-     'quiet_from = "十点"\nquiet_to = "08:00"\n', "lark.quiet_from"),
-])
-def test_autopilot_lark_round_reports_a_push_misconfiguration_without_losing_the_round(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, lark_config: str, expected: str
-) -> None:
-    """The round's own output comes first, the push problem after it. A
-    `ValueError` out of `push_undecided()` used to escape `cmd_autopilot()` as
-    a traceback, so a timer that was mid-configuration threw away the result of
-    work it had already done (and already written to disk)."""
-    config_path = tmp_path / "config.toml"
-    config_path.write_text(lark_config, encoding="utf-8")
-    monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
-    monkeypatch.setattr(cli, "_lark_client", lambda cfg: _FakeLarkClient())
-    data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "next": "跟产品确认范围"}])
-
-    rc = _run_cli(["--data", str(data_dir), "autopilot", "--once", "--no-refresh", "--no-think", "--lark"])
-    out = capsys.readouterr().out
-    assert rc == 1  # the round is not a success: a card you needed never arrived
-    assert "需要你决定" in out or "D01" in out  # the round still reported itself
-    assert expected in out
-
-
-def test_autopilot_dry_run_pushes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    client = _lark_configured(tmp_path, monkeypatch)
-    data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "next": "跟产品确认范围"}])
-    rc = _run_cli(["--data", str(data_dir), "autopilot", "--once", "--no-refresh", "--no-think",
-                   "--dry-run", "--lark"])
-    assert rc == 0
-    assert client.sent == []
-
-
-def test_lark_push_dry_run_prints_the_cards_and_sends_nothing(tmp_path: Path, capsys) -> None:
-    """A dry run needs no credentials at all — it is the one way to see what a
-    timer would send before giving it an app secret."""
-    data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "next": "跟产品确认范围"}])
+    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "priority": "P1",
+                            "next": "跟产品确认范围"}])
+    _with_options(data_dir)
     rc = _run_cli(["--data", str(data_dir), "lark", "push", "--dry-run", "--limit", "3"])
     assert rc == 0
-    out = capsys.readouterr().out
-    assert "D01" in out and "关闭" in out and "稍后" in out
+    assert "D01 会推送" in capsys.readouterr().out
     conn = db_mod.connect(data_dir)
     assert conn.execute("SELECT COUNT(*) AS n FROM lark_cards").fetchone()["n"] == 0
     conn.close()
 
 
-def test_lark_push_without_credentials_says_what_is_missing(tmp_path: Path, capsys) -> None:
-    _store_with(tmp_path, [{"id": "D01", "title": "a", "status": "todo", "next": "b"}])
-    rc = _run_cli(["--data", str(tmp_path), "lark", "push"])
-    assert rc == 1
-    assert "lark.app_id" in capsys.readouterr().out
+@pytest.mark.parametrize("argv", [["lark", "push"], ["push"]])
+def test_push_without_my_open_id_sends_nothing_and_says_what_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, argv: list[str]
+) -> None:
+    from dbox.engine import larkd
+
+    sent: list = []
+    monkeypatch.setattr(larkd, "send_card", lambda card: sent.append(card) or ("om_1", None))
+    _store_with(tmp_path, [{"id": "D01", "title": "a", "status": "todo", "priority": "P1", "next": "b"}])
+    _with_options(tmp_path)
+    rc = _run_cli(["--data", str(tmp_path), *argv])
+    captured = capsys.readouterr()
+    assert rc == 2 and sent == []
+    assert "请配置 [me] lark_open_id" in captured.out + captured.err
 
 
-def test_lark_push_dry_run_reports_quiet_hours_without_holding(
+def _weekday_noon(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+
+    from dbox.engine import core
+
+    monkeypatch.setattr(core, "now", lambda: datetime(2026, 12, 2, 12, 0, tzinfo=core.tz()))  # a Wednesday
+
+
+def test_lark_push_holds_inside_quiet_hours_but_push_now_does_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """Round-the-clock quiet hours: a real push would be held, the dry run
-    still has to show the cards (and say so), or there'd be no way to preview
-    what the next window will send."""
     config_path = tmp_path / "config.toml"
-    config_path.write_text('[lark]\nquiet_from = "00:00"\nquiet_to = "23:59"\n', encoding="utf-8")
+    config_path.write_text('[lark]\nquiet_from = "09:00"\nquiet_to = "18:00"\n', encoding="utf-8")
     monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
+    _weekday_noon(monkeypatch)
     data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "next": "跟产品确认范围"}])
-    rc = _run_cli(["--data", str(data_dir), "lark", "push", "--dry-run"])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "00:00" in out and "D01" in out
+    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "priority": "P1",
+                            "next": "跟产品确认范围"}])
+    _with_options(data_dir)
+    assert _run_cli(["--data", str(data_dir), "lark", "push", "--dry-run"]) == 0
+    assert "9:00–18:00 不推送" in capsys.readouterr().out
+    assert _run_cli(["--data", str(data_dir), "push", "--dry-run"]) == 0
+    assert "D01 会推送" in capsys.readouterr().out
 
 
 def test_lark_push_rejects_a_malformed_quiet_hour(
@@ -372,6 +314,7 @@ def test_lark_push_rejects_a_malformed_quiet_hour(
     config_path = tmp_path / "config.toml"
     config_path.write_text('[lark]\nquiet_from = "十点"\nquiet_to = "08:00"\n', encoding="utf-8")
     monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
+    _weekday_noon(monkeypatch)
     _store_with(tmp_path / "data", [{"id": "D01", "title": "a", "status": "todo", "next": "b"}])
     rc = _run_cli(["--data", str(tmp_path / "data"), "lark", "push", "--dry-run"])
     assert rc == 2
@@ -381,7 +324,7 @@ def test_lark_push_rejects_a_malformed_quiet_hour(
 def test_lark_preview_png_writes_an_image(tmp_path: Path, capsys) -> None:
     pytest.importorskip("PIL", reason="Pillow is only needed to rasterize card illustrations")
     data_dir = tmp_path / "data"
-    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "next": "跟产品确认范围"}])
+    _store_with(data_dir, [{"id": "D01", "title": "核对发布清单", "status": "todo", "priority": "P1", "next": "跟产品确认范围"}])
     out = tmp_path / "shots" / "D01.png"
     rc = _run_cli(["--data", str(data_dir), "lark", "preview", "D01", "--png", str(out)])
     assert rc == 0
@@ -471,19 +414,39 @@ SMOKE: dict[str, tuple[list[str], tuple[int, ...]] | None] = {
     "add": (["add", "冒烟事项", "--who", "Alice"], (0,)),
     "list": (["list", "--json"], (0,)),
     "refresh": (["refresh", "--dry-run"], (0,)),
-    # D99 doesn't exist, so this exercises the wiring without ever spawning a model.
-    "run": (["run", "D99"], (1,)),
+    "cron": None,              # scheduler entry: same code as `refresh`, gated on the hour
+    "autocron": None,          # scheduler entry: would start the bot round (covered by `auto --dry`)
+    "auto": (["auto", "1", "--dry"], (0,)),
+    # D99 doesn't exist, so these exercise the wiring without ever spawning a model.
+    "run": (["run", "D99", "看一下"], (1,)),
+    "exec-run": (["exec-run", "999"], (1,)),
     "think": (["think", "D99"], (1,)),
-    "autopilot": (["autopilot", "--once", "--no-refresh", "--no-think", "--dry-run"], (0,)),
+    "autopilot": (["autopilot", "--once", "--dry-run"], (0,)),
+    "push": (["push", "--dry-run"], (0,)),
+    "cost": (["cost"], (0,)),
+    "engine": (["engine", "nope"], (2,)),
+    "ls": (["ls"], (0,)),
+    "show": (["show", "D01"], (0,)),
+    "done": (["done", "D99"], (1,)),
+    "archive": (["archive", "D99"], (1,)),
+    "wait": (["wait", "D99"], (1,)),
+    "todo": (["todo", "D99"], (1,)),
+    "snooze": (["snooze", "D99", "2h"], (1,)),
+    "note": (["note", "D99", "x"], (1,)),
+    "set": (["set", "D99", "priority", "P0"], (1,)),
+    "open": (["open", "D99"], (1,)),
+    "seen": (["seen", "D99"], (1,)),
     "doctor": (["doctor"], (0, 1)),
     # Isolated HOME/XDG (see _smoke_env): writes a throwaway config, or exits 2 with no agent on PATH.
     "init": (["init", "--json"], (0, 1, 2)),
     "lark preview": (["lark", "preview", "D01", "--json"], (0,)),
     "lark push": (["lark", "push", "--dry-run", "--limit", "2"], (0,)),
+    "lark refresh": None,      # refresh + pre-generate + push: covered by its parts
     "lark status": (["lark", "status"], (0,)),
     # No DBox app configured: must say what's missing in one line, not crash.
     "lark whoami": (["lark", "whoami", "--email", "someone@example.com"], (1,)),
     # No lark-oapi / no app secret: has to be one readable line, not a traceback.
+    "lark listen": (["lark", "listen"], (2,)),
     "lark serve": (["lark", "serve"], (2,)),
 }
 
@@ -529,7 +492,10 @@ def _smoke_env(home: Path) -> dict[str, str]:
                 "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "PYTHONIOENCODING": "utf-8"})
     config_dir = home / ".config" / "dbox"
     config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.toml").write_text('[lark]\nuser_id = "ou_example"\n', encoding="utf-8")
+    # lark-cli / gh / claude point at `false`: a smoke run can never reach the network or a model
+    (config_dir / "config.toml").write_text(
+        '[lark]\nuser_id = "ou_example"\ncli = "false"\n[github]\ncli = "false"\n[claude]\ncli = "false"\n',
+        encoding="utf-8")
     return env
 
 
@@ -550,3 +516,41 @@ def test_subcommand_smoke(name: str, tmp_path: Path) -> None:
     assert "Traceback" not in output, f"`dbox {name}` 甩了 traceback：\n{output[-1500:]}"
     assert "尚未实现" not in output, f"`dbox {name}` 注册了但 main() 没接上"
     assert proc.returncode in codes, f"`dbox {name}` 退出码 {proc.returncode}，期望 {codes}：\n{output[-1500:]}"
+
+
+def test_lark_whoami_save_also_records_my_lark_cli_open_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """The bot app and lark-cli see me under different open_ids; `--save` writes
+    both, so the engine can tell my own Lark messages apart from the other side's."""
+    fake = tmp_path / "fake-lark-cli"
+    fake.write_text('#!/bin/sh\n[ "$1 $2" = "auth status" ] || exit 3\n'
+                    'echo \'{"identities":{"user":{"status":"ready","openId":"ou_cli_me"}},"identity":"user"}\'\n',
+                    encoding="utf-8")
+    fake.chmod(0o755)
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(f'[lark]\ncli = "{fake}"\n', encoding="utf-8")
+    monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
+    from dbox.lark import client as lark_client
+    monkeypatch.setattr(lark_client.LarkClient, "open_id_by_email", lambda self, email: ("ou_bot_me", None))
+    _store_with(tmp_path / "data", [])
+    rc = _run_cli(["--data", str(tmp_path / "data"), "lark", "whoami", "--email", "ada@example.com", "--save"])
+    assert rc == 0
+    import tomllib
+    me = tomllib.loads(config_path.read_text(encoding="utf-8"))["me"]
+    assert me["lark_open_id"] == "ou_bot_me"
+    assert me["lark_cli_open_id"] == "ou_cli_me"
+
+
+def test_lark_whoami_save_says_so_when_lark_cli_cannot_tell_who_i_am(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[lark]\ncli = "false"\n', encoding="utf-8")
+    monkeypatch.setattr(config_mod.paths, "config_file", lambda: config_path)
+    from dbox.lark import client as lark_client
+    monkeypatch.setattr(lark_client.LarkClient, "open_id_by_email", lambda self, email: ("ou_bot_me", None))
+    _store_with(tmp_path / "data", [])
+    rc = _run_cli(["--data", str(tmp_path / "data"), "lark", "whoami", "--email", "ada@example.com", "--save"])
+    assert rc == 1
+    assert "lark_cli_open_id" in capsys.readouterr().out
