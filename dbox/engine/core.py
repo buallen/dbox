@@ -1547,11 +1547,18 @@ def web_send(chat_name, text, files=(), timeout=420, thread_probe=None, mentions
 
 
 def chat_members(chat):
-    """会话成员 {名字: open_id}（人和机器人都算）。取不到返回 {}。"""
-    out, _ = run([S.lark_cli, 'im', '+chat-members-list', '--chat-id', chat, '--as', 'user', '--page-all'], timeout=60)
-    d = (jload(out) or {}).get('data') or {}
+    """会话成员 {名字: open_id}（人和机器人都算）。取不到返回 {}，原因记在 _MEMBERS_ERR[chat]。"""
+    out, err = run([S.lark_cli, 'im', '+chat-members-list', '--chat-id', chat, '--as', 'user', '--page-all'], timeout=60)
+    d = (jload(out) or {}).get('data')
+    if not isinstance(d, dict):
+        _MEMBERS_ERR[chat] = (err or '返回内容解析不了')[:200]
+        return {}
+    _MEMBERS_ERR.pop(chat, None)
     return {u['name']: u['member_id'] for u in (d.get('users') or []) + (d.get('bots') or [])
             if u.get('name') and u.get('member_id')}
+
+
+_MEMBERS_ERR = {}
 
 
 # 正文里像「@Bob Lee」这样的点名：@ 前面不是字母数字/点（排除邮箱），后面跟大写字母开头的名字。
@@ -1655,6 +1662,9 @@ def _send_reply_any(tgt, text, files=()):
     meta = chat_meta(tgt['mid']) if tgt.get('mid') else {}
     members = chat_members(meta['chat']) if meta.get('chat') else {}
     mentions, unknown = find_mentions(text or '', members)
+    if unknown and meta.get('chat') and meta['chat'] in _MEMBERS_ERR:
+        return False, (f"取不到这个会话的成员（{_MEMBERS_ERR[meta['chat']]}），正文里的 "
+                       + '、'.join(unknown) + ' 没法变成提及，没有发送'), 'api'
     if unknown:
         return False, ('正文里 ' + '、'.join(unknown) + ' 不是这个会话里的人（或名字没写全），提及不到，没有发送；'
                        '团队/角色（如客服、QA）不能 @，去掉 @ 或改成具体的人名'), 'api'

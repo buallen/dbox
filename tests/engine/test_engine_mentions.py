@@ -45,3 +45,17 @@ def test_private_chat_with_attachment_finds_the_chat_by_the_other_name(monkeypat
     assert ok and via == 'web' and '"chat": "Bob Lee"' in info
     monkeypatch.setattr(core, 'chat_members', lambda chat: {'Ada Wu': conf.S.me_cli_id})
     assert core.send_reply_any({'mid': 'om_p2'}, 'hi', ['/tmp/a.csv'])[0] is False
+
+
+def test_member_lookup_failure_is_reported_not_blamed_on_the_name(monkeypatch):
+    """lark-cli without +chat-members-list (old version first on PATH) used to look like
+    「@Bob Lee is not in this chat」; the real reason must be shown instead."""
+    monkeypatch.setattr(core, 'chat_meta', lambda mid: {'chat': 'oc_f', 'name': 'g', 'external': False, 'p2p': False})
+    monkeypatch.setattr(core, 'run', lambda args, timeout=60: (None, 'unknown subcommand "+chat-members-list"'))
+    assert core.chat_members('oc_f') == {}
+    ok, info, _ = core._send_reply_any({'mid': 'om_f'}, '@Bob Lee hi')
+    assert not ok and '取不到这个会话的成员' in info and 'unknown subcommand' in info
+    monkeypatch.setattr(core, 'run', lambda args, timeout=60: (json.dumps({'data': {'users': []}}), None))
+    assert core.chat_members('oc_f') == {} and 'oc_f' not in core._MEMBERS_ERR   # a real empty list clears the error
+    ok, info, _ = core._send_reply_any({'mid': 'om_f'}, '@Bob Lee hi')
+    assert not ok and '不是这个会话里的人' in info
