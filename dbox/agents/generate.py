@@ -300,7 +300,8 @@ def cache_put(
 
 def latest(conn: sqlite3.Connection, item_id: str, *, kind: str = KIND) -> dict[str, Any] | None:
     """This item's most recent generation — `{"gid", "summary", "situation",
-    "options"}` — regardless of whether the situation has moved on since.
+    "options"}` — regardless of whether the situation has moved on since, but
+    skipping generations already consumed (one of their options was carried out).
     `None` when nothing has been generated yet (or the row holds no usable
     options), which is every caller's cue to fall back to its own placeholder.
 
@@ -308,9 +309,12 @@ def latest(conn: sqlite3.Connection, item_id: str, *, kind: str = KIND) -> dict[
     generation means the options on the item have changed and are worth a new
     card, the same `gid` means the reader has already seen these.
     """
+    # A generation whose option you already picked and ran is marked consumed:
+    # offering it again would show an action you already took (a reply you sent)
+    # as if it still awaited your choice.
     row = conn.execute(
         "SELECT id, summary, situation, options_json, created_at FROM generations "
-        "WHERE item_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+        "WHERE item_id=? AND kind=? AND IFNULL(consumed, 0)=0 ORDER BY id DESC LIMIT 1",
         (item_id, kind),
     ).fetchone()
     if row is None:

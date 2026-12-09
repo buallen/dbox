@@ -400,6 +400,22 @@ def test_latest_options_returns_the_newest_generation(conn, tmp_path: Path) -> N
     assert generate.latest_options(conn, "D01") == newest["options"]
 
 
+def test_latest_skips_consumed_generations(conn) -> None:
+    """Once one of a generation's options was carried out (a reply you already
+    sent), it must not come back as "pick an action"."""
+    for gid_label, consumed in (("回复确认", 0), ("回复 Dave：已查到原因", 1)):
+        conn.execute(
+            "INSERT INTO generations (item_id, basis_hash, kind, options_json, created_at, consumed) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("D01", "x", generate.KIND, json.dumps([{"label": gid_label}]), "2026-12-01 10:00", consumed),
+        )
+    conn.commit()
+    assert [o["title"] for o in generate.latest_options(conn, "D01")] == ["回复确认"]
+    conn.execute("UPDATE generations SET consumed=1")
+    conn.commit()
+    assert generate.latest(conn, "D01") is None
+
+
 def test_latest_options_normalizes_a_row_of_raw_options(conn) -> None:
     """A row written in the raw `label`/`actions` shape (a legacy agent.db, a
     hand-written row) still comes back in the normalized shape callers render."""
