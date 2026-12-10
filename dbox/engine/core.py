@@ -1642,12 +1642,20 @@ def send_reply_any(tgt, text, files=()):
     from . import sendguard as sg
     gt = ('msg:' + tgt['mid']) if tgt.get('mid') else ('web:' + str(tgt.get('label') or ''))
     run_id = os.environ.get('DBOX_RUN_ID')
-    ok, why = sg.check(gt, text, os.environ.get('DBOX_ITEM'), run_id)
+    ok, why, kind, row = sg.check_ex(gt, text, os.environ.get('DBOX_ITEM'), run_id)
+    mine = run_id is None                 # 我在终端/Lark 卡片里选的，不是 agent 执行
+    if not ok and kind == 'recent' and mine and sg.confirmed(gt, text):
+        ok = True                         # 刚被拦过一次、看过之前那条后又选了同一条 = 我确认要发
     if not ok:
         prev = None if files else sg.sent_before(gt, text)   # 带附件的不算：账本只记正文，附件可能没发出
         if prev:   # 上次执行已经发出、后面步骤没走完：这条回复算已完成，不重发
             when = stamp(prev['at'], '%m-%d %H:%M')
             return True, f'{when} 已发过同样的内容，没有重发', 'already'
+        if kind == 'recent' and mine:
+            # 界面里没法「在命令前加 DBOX_SEND_AGAIN」：改成看过之前那条后再选一次就发
+            sg.mark_blocked(gt, text, os.environ.get('DBOX_ITEM'))
+            why = (f"{stamp(row['at'], '%H:%M')} {sg._who(row)} 刚在这里发过：「{(row['text'] or '')[:150]}」。"
+                   f"看一下是不是重复；确认要发，{sg.CONFIRM_S // 60} 分钟内再选一次这个选项就会发出")
         return False, why, 'guard'
     res = _send_reply_any(tgt, text, files)
     if res[0] and not os.environ.get('DBOX_DRYRUN_SEND'):

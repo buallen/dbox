@@ -183,3 +183,65 @@ def test_run_history_skips_an_item_deleted_after_launch(_items):
         ok, msg = larkd.execute(core, ag, 'D1', opt)
     assert ok and 'run 41' in msg, msg
     ag.launch_run.assert_called_once_with(41)
+
+
+def _watch_sent(text='@Bob Lee quick check: Go Live is still off', ago=900):
+    """another run (e.g. a watcher) replied in the same thread a while ago, with different words"""
+    SG.settle(SG.reserve('msg:om_1', text, item='D1', run='d1-watch', via='api', now=time.time() - ago), True)
+
+
+def test_recent_send_by_other_run_blocks_once_with_what_was_sent(_items):
+    _watch_sent()
+    ok, msg = larkd.execute(core, None, 'D1', OPT, surface='终端新版')
+    assert not ok
+    _items.assert_not_called()
+    assert 'Go Live is still off' in msg and '再选一次这个选项' in msg, msg
+    assert 'DBOX_SEND_AGAIN' not in msg                    # nothing a person at the TUI can act on
+    assert _item()['status'] == 'todo'
+
+
+def test_reselecting_same_option_confirms_and_sends(_items):
+    _watch_sent()
+    assert not larkd.execute(core, None, 'D1', OPT)[0]
+    ok, msg = larkd.execute(core, None, 'D1', OPT)
+    assert ok, msg
+    _items.assert_called_once()
+    assert _item()['status'] == 'waiting'
+    # sent now: picking it a third time does not send it again
+    ok, msg = larkd.execute(core, None, 'D1', OPT)
+    assert ok, msg
+    _items.assert_called_once()
+    assert any('已发过同样的内容，没有重发' in h['note'] for h in _item()['history'])
+
+
+def test_reselect_after_confirm_window_blocks_again(_items):
+    _watch_sent(ago=1800)
+    text = OPT['actions'][0]['text']
+    SG.mark_blocked('msg:om_1', text, now=time.time() - SG.CONFIRM_S - 5)
+    assert not larkd.execute(core, None, 'D1', OPT)[0]
+    _items.assert_not_called()
+
+
+def test_confirm_is_per_text(_items):
+    _watch_sent()
+    assert not larkd.execute(core, None, 'D1', OPT)[0]
+    other = {'label': 'y', 'actions': [{'type': 'reply', 'text': '@Bob Lee something else entirely'}]}
+    assert not larkd.execute(core, None, 'D1', other)[0]   # blocked text A doesn't unlock text B
+    _items.assert_not_called()
+
+
+def test_blocked_marker_is_not_a_send(_items):
+    text = OPT['actions'][0]['text']
+    SG.mark_blocked('msg:om_1', text)
+    assert SG.check('msg:om_1', text, run='9')[0]           # agent hook: a blocked marker is not "already sent"
+    assert SG.sent_before('msg:om_1', text) is None
+
+
+def test_agent_run_still_needs_send_again(_items, monkeypatch):
+    _watch_sent()
+    monkeypatch.setenv('DBOX_RUN_ID', '77')
+    text = OPT['actions'][0]['text']
+    SG.mark_blocked('msg:om_1', text)
+    ok, why, via = core.send_reply_any({'mid': 'om_1'}, text)
+    assert not ok and via == 'guard' and SG.AGAIN in why    # re-select confirmation is only for my own picks
+    _items.assert_not_called()

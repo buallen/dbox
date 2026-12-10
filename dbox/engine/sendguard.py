@@ -21,6 +21,7 @@ from .conf import S, ensure
 SAME_TEXT_S = 24 * 3600          # 同一对象、同样内容：24 小时内不再发
 RECENT_S = 2 * 3600              # 同一对象：2 小时内别的执行发过 → 要确认
 PENDING_S = 600                  # 发送中（还没确认成功）的预占，10 分钟后作废
+CONFIRM_S = 600                  # 我在界面/卡片里被「最近发过」拦下后，10 分钟内再选同一条就算确认
 AGAIN = 'DBOX_SEND_AGAIN=1'
 
 
@@ -53,20 +54,28 @@ def _who(row):
 
 def check(target, text, item=None, run=None, again=False, now=None):
     """返回 (可以发, 理由)。text 为 None 表示读不出正文（只按「最近发过」判断）。"""
+    ok, why, _kind, _row = check_ex(target, text, item, run, again, now)
+    return ok, why
+
+
+def check_ex(target, text, item=None, run=None, again=False, now=None):
+    """同 check，另返回拦下的类别和那条记录：kind='same'（同样内容，硬拦）/'recent'（别的执行刚发过，可确认后再发）。"""
     now = time.time() if now is None else now
     h = text_hash(text) if text is not None else None
     with _conn() as c:
         c.row_factory = sqlite3.Row
         c.execute("DELETE FROM sends WHERE state='pending' AND at<?", (now - PENDING_S,))
+        c.execute("DELETE FROM sends WHERE state='blocked' AND at<?", (now - SAME_TEXT_S,))
         rows = [dict(r) for r in c.execute(
-            "SELECT * FROM sends WHERE target=? AND at>=? ORDER BY at DESC", (target, now - SAME_TEXT_S))]
+            "SELECT * FROM sends WHERE target=? AND at>=? AND state!='blocked' ORDER BY at DESC",
+            (target, now - SAME_TEXT_S))]
     for r_ in rows:
         if h and r_['h'] == h:
             when = conf.stamp(r_['at'], '%m-%d %H:%M')
             return False, (f"同样的内容 {when} 已由 {_who(r_)} 发给这个对象（{target}），没有再发。"
-                           "如果对方确实没收到，先在会话里核实。")
+                           "如果对方确实没收到，先在会话里核实。"), 'same', r_
     if again:
-        return True, ''
+        return True, '', '', None
     for r_ in rows:
         if r_['at'] < now - RECENT_S:
             break
@@ -76,8 +85,26 @@ def check(target, text, item=None, run=None, again=False, now=None):
             continue                     # 我自己在决策箱里连着回，不拦
         when = conf.stamp(r_['at'], '%H:%M')
         return False, (f"{when} {_who(r_)} 刚给这个对象（{target}）发过：「{(r_['text'] or '')[:120]}」。"
-                       f"先确认这条不是重复（看会话里已经发了什么）；确需再发，在命令最前面加 {AGAIN} 再执行。")
-    return True, ''
+                       f"先确认这条不是重复（看会话里已经发了什么）；确需再发，在命令最前面加 {AGAIN} 再执行。"), 'recent', r_
+    return True, '', '', None
+
+
+def mark_blocked(target, text, item=None, now=None):
+    """记下「我选的这条被『最近发过』拦下了」，CONFIRM_S 内再选同一条就当我确认过。不算发过，不参与防重判断。"""
+    now = time.time() if now is None else now
+    with _conn() as c:
+        c.execute("INSERT INTO sends(at, target, h, text, item, state) VALUES (?,?,?,?,?, 'blocked')",
+                  (now, target, text_hash(text) if text is not None else None, (text or '')[:500], item))
+
+
+def confirmed(target, text, now=None, within=CONFIRM_S):
+    """同一对象、同样内容 within 秒内被拦过一次 → 这次重选算确认。读不出正文的不算。"""
+    if text is None:
+        return False
+    now = time.time() if now is None else now
+    with _conn() as c:
+        return c.execute("SELECT 1 FROM sends WHERE target=? AND h=? AND state='blocked' AND at>=? LIMIT 1",
+                         (target, text_hash(text), now - within)).fetchone() is not None
 
 
 RETRY_S = 30 * 60   # 「上次执行发出后中断、你重试」的窗口；更早的同文不当成这次的回复
