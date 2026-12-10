@@ -883,6 +883,34 @@ def stop_report(core, ag, iid=None):
     return '\n\n'.join(out) + '\n\n（影响按执行日志里的命令识别；要看全部步骤，在终端打开该事项的报告/日志。）'
 
 
+OPTIONS_POLL_S = 120        # 多久看一次有没有事项在等出选项
+OPTIONS_RETRY_S = 900       # 同一事项出选项失败后，隔这么久再试
+
+
+def fill_missing_options(core, ag, failed, now=None):
+    """给「轮到我」里还没有能选的选项的事项补出选项（界面先把它们放在「执行中」等，12-10）。
+    `failed` 是 {事项编号: 上次失败时间}，失败的 OPTIONS_RETRY_S 内不重试，免得反复花钱。返回补出的个数。"""
+    now = time.time() if now is None else now
+    skip = {i for i, t in failed.items() if now - t < OPTIONS_RETRY_S}
+    ok, n, errs = ag.pregenerate(core, limit=4, only_missing=True, exclude=skip)
+    for e in errs:
+        failed[str(e).split(':', 1)[0]] = now
+    return ok
+
+
+def options_watch():
+    failed = {}
+    while True:
+        time.sleep(OPTIONS_POLL_S)
+        try:
+            core = load_core()
+            ok = fill_missing_options(core, core.load_agent(), failed)
+            if ok:
+                print(f"{time.strftime('%F %T')} 补出选项 {ok} 项", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"{time.strftime('%F %T')} 补出选项出错：{e!r}", flush=True)
+
+
 def listen():
     try:
         import lark_oapi as lark
@@ -921,6 +949,7 @@ def listen():
                 print(f"{time.strftime('%F %T')} 自动续跑检查出错：{e!r}", flush=True)
 
     threading.Thread(target=resume_watch, daemon=True).start()
+    threading.Thread(target=options_watch, daemon=True).start()
 
     def on_msg(data: P2ImMessageReceiveV1):
         ev = data.event

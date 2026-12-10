@@ -962,6 +962,29 @@ def _unused_cached(item_id, b):
                          "AND IFNULL(consumed, 0)=0 LIMIT 1", (item_id, bhash(b))).fetchone() is not None
 
 
+def _has_usable_options(item_id):
+    """界面「轮到我」里这一项有没有能选的：最新一批没执行过的选项，且不早于最近一次执行结束；
+    或有一条我写的决定在等确认。和 tui `_preparing` 同一口径——没有的，界面先放「执行中」等它出选项（12-10）。"""
+    with _conn() as c:
+        if c.execute("SELECT 1 FROM generations WHERE item_id=? AND kind='interpret' AND IFNULL(consumed,0)=0 LIMIT 1",
+                     (item_id,)).fetchone():
+            return True
+        g = c.execute("SELECT created_at, options_json FROM generations WHERE item_id=? AND kind='suggest' "
+                      "AND IFNULL(consumed,0)=0 ORDER BY id DESC LIMIT 1", (item_id,)).fetchone()
+        if not g:
+            return False
+        try:
+            if not json.loads(g[1] or '[]'):
+                return False
+        except ValueError:
+            return False
+        try:
+            r = c.execute("SELECT status, finished_at FROM runs WHERE item_id=? ORDER BY id DESC LIMIT 1", (item_id,)).fetchone()
+        except sqlite3.OperationalError:
+            r = None
+    return not (r and r[0] in ('done', 'failed') and r[1] and (g[0] or '') < r[1])
+
+
 def _pregen_skip(item_id, now_dt, min_gap_min):
     """有执行在排队/进行中（跑完现状还会变，现在出的选项马上作废），或刚出过选项不到 min_gap_min 分钟 → 跳过。
     最近那批选项我已经执行过（consumed）就不受间隔限制：界面不再给看用过的选项，不重出就只剩旧的「下一步」
@@ -986,9 +1009,11 @@ def _pregen_skip(item_id, now_dt, min_gap_min):
     return (now_dt.replace(tzinfo=None) - last).total_seconds() < min_gap_min * 60
 
 
-def pregenerate(core, limit=12, workers=2, min_gap_min=PREGEN_MIN_GAP_MIN):
+def pregenerate(core, limit=12, workers=2, min_gap_min=PREGEN_MIN_GAP_MIN, only_missing=False, exclude=()):
     """后台给「进行中」且缓存里没有当前现状选项的事项预先生成（cron 调用）。只写 agent.db。
-    min_gap_min=0 用于我主动要求刷新：不受间隔限制，但仍跳过执行中的事项。"""
+    min_gap_min=0 用于我主动要求刷新：不受间隔限制，但仍跳过执行中的事项。
+    界面上还没有能选的选项的事项（_has_usable_options）不受间隔限制：没出好之前它们在「执行中」等着，
+    不进「轮到我」（12-10）。only_missing=True 只补这些（Lark 监听每几分钟跑一次）；exclude 是这轮不碰的事项。"""
     from concurrent.futures import ThreadPoolExecutor
     db = core.load()
     # 只给「轮到我」预生成：等对方的事项我很少当场处理，Lark 也只推轮到我，
@@ -996,8 +1021,14 @@ def pregenerate(core, limit=12, workers=2, min_gap_min=PREGEN_MIN_GAP_MIN):
     # 等对方的事项他真打开时会当场生成，不影响用。
     now_dt = core.now()
     bk = buckets(db['items'])
-    todo = [it for it in db['items'] if bk[it['id']] == 'todo' and not _unused_cached(it['id'], basis(it))
-            and not _pregen_skip(it['id'], now_dt, min_gap_min)]
+    def wanted(it):
+        if bk[it['id']] != 'todo' or it['id'] in exclude:
+            return False
+        if not _has_usable_options(it['id']):
+            return not _pregen_skip(it['id'], now_dt, 0)
+        return not only_missing and not _unused_cached(it['id'], basis(it)) and not _pregen_skip(it['id'], now_dt, min_gap_min)
+
+    todo = [it for it in db['items'] if wanted(it)]
     todo.sort(key=lambda i: (0 if i.get('unread') else 1, {'P0': 0, 'P1': 1, 'P2': 2}[i['priority']]))
     todo = todo[:limit]
     today = core.now().strftime('%Y-%m-%d %H:%M（%a）')

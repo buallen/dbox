@@ -175,3 +175,62 @@ def test_last_exec_failure_shows_until_you_act_again():
     hist.append({"at": "2026-12-09 18:00", "by": "kan", "note": "采纳决策（终端新版）：x"})
     assert last_exec_failure(SimpleNamespace(history=hist)) is None
     assert last_exec_failure(SimpleNamespace(history=[])) is None
+
+
+# ---- 12-10：还没出好选项的事项先在「执行中」等，不进「轮到我」 ----
+
+def _rows_at(store_items, conn, tmp_path: Path, now: str):
+    from datetime import datetime
+    store = Store(tmp_path)
+    store.save({"version": 1, "items": store_items, "last_refresh": None})
+    when = datetime.strptime(now, "%Y-%m-%d %H:%M").replace(tzinfo=app_mod._tz())
+    return app_mod.build_rows(store, conn, now=when)
+
+
+def _store_gen(conn, at: str, *, kind: str = "suggest", consumed: int = 0) -> None:
+    opts = [{"label": "回复确认", "actions": [{"type": "note", "text": "x"}]}]
+    conn.execute("INSERT INTO generations (item_id, basis_hash, kind, options_json, created_at, consumed) "
+                 "VALUES (?,?,?,?,?,?)", ("D01", "b", kind, json.dumps(opts), at, consumed))
+    conn.commit()
+
+
+def test_item_without_options_waits_under_running(conn, tmp_path: Path) -> None:
+    row = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0]
+    assert row.bucket == "running" and row.tag == "preparing"
+    assert "出选项中" in row.tag_label
+
+
+def test_item_shows_in_my_turn_once_options_exist(conn, tmp_path: Path) -> None:
+    _store_gen(conn, "2026-12-01 18:22")
+    row = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0]
+    assert row.bucket == "todo" and row.tag != "preparing"
+
+
+def test_used_options_do_not_count(conn, tmp_path: Path) -> None:
+    _store_gen(conn, "2026-12-01 18:22", consumed=1)
+    assert _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0].bucket == "running"
+
+
+def test_options_older_than_the_last_run_do_not_count(conn, tmp_path: Path) -> None:
+    _store_gen(conn, "2026-12-01 18:00")
+    conn.execute("INSERT INTO runs (item_id, instruction, status, finished_at) VALUES ('D01','x','done','2026-12-01 18:21')")
+    conn.commit()
+    row = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0]
+    assert row.bucket == "running" and row.tag == "new_report"     # 新报告的标记不被盖掉
+
+
+def test_typed_decision_awaiting_confirmation_is_not_held_back(conn, tmp_path: Path) -> None:
+    _store_gen(conn, "2026-12-01 18:22", kind="interpret")
+    assert _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0].bucket == "todo"
+
+
+def test_falls_back_to_my_turn_when_options_never_come(conn, tmp_path: Path) -> None:
+    # 出选项失败时不能一直藏着：从最后一次变化起超过 PREPARE_GRACE_MIN 就照旧进「轮到我」
+    rows = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:51")
+    assert rows[0].bucket == "todo"
+
+
+def test_header_running_count_only_counts_real_runs(conn, tmp_path: Path) -> None:
+    rows = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")
+    stats = app_mod.collect_stats(rows, conn)
+    assert stats.counts["running"] == 1 and stats.running == 0

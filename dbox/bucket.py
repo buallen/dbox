@@ -48,13 +48,17 @@ def unanswered_reply(item: dict[str, Any]) -> dict[str, Any] | None:
     return last if str(last["time"]) > max(mine, default="") else None
 
 
-def bucket_of(item: dict[str, Any], run_status: str | None = None) -> str:
+def bucket_of(item: dict[str, Any], run_status: str | None = None, *, preparing: bool = False) -> str:
     """The tab for `item`, given the status of its latest run (None if never run).
 
     - an agent run in flight → running (it is not your turn while it works)
     - done / archived → ended; snoozed → snoozed
     - todo → todo; waiting → todo when a decision you wrote awaits your
       confirmation or the counterpart replied and you have not acted, else waiting
+    - `preparing` (the caller says the options are still being generated): an
+      item that would be My turn waits under running instead, so My turn only
+      lists items you can act on (12-10). A decision awaiting your confirmation
+      is never held back. Callers that cannot see options leave it False.
     """
     status = str(item.get("status") or "")
     if run_status in RUN_IN_FLIGHT:
@@ -63,8 +67,8 @@ def bucket_of(item: dict[str, Any], run_status: str | None = None) -> str:
         return ENDED
     if status == "snoozed":
         return SNOOZED
-    if status == "waiting":
-        if item.get("pending_confirm") or unanswered_reply(item) is not None:
-            return TODO
+    if status == "waiting" and not item.get("pending_confirm") and unanswered_reply(item) is None:
         return WAITING
+    if preparing and not item.get("pending_confirm"):
+        return RUNNING
     return TODO

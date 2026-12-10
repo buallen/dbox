@@ -249,27 +249,51 @@ def _tag_of(item: Item, run: Run | None) -> tuple[str, str]:
     return "", ""
 
 
+# 还没出好选项的事项先在「执行中」等，最多等这么久；过了还没出来就照旧进「轮到我」，
+# 用「下一步」兜底——出选项失败时不能把事项一直藏着（12-10）。
+PREPARE_GRACE_MIN = 30
+
+
+def _preparing(vm: RowVM, interpreting: bool, now: datetime | None) -> bool:
+    """这一项在「轮到我」里还没有能选的东西：没出过选项、用过的那批不再显示、或选项早于最近一次执行结束。
+    从它变成这样起（我改过它、执行结束、对方来消息，取最晚的）不到 PREPARE_GRACE_MIN 分钟才算在出选项。"""
+    if interpreting or (vm.options and not vm.options_stale):
+        return False
+    marks = [vm.item.changed_at, vm.run.finished_at if vm.run is not None else None]
+    marks += [m.get("time") for m in latest_messages(vm.item, 1)]
+    since = max((d for d in map(_parse_ts, marks) if d is not None), default=None)
+    if since is None:
+        return False
+    return ((now or datetime.now(_tz())) - since).total_seconds() < PREPARE_GRACE_MIN * 60
+
+
 def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM]:
     data = store.load()
     rows = []
+    interpreting = db_mod.pending_interprets(conn) if conn is not None else {}
     for raw in data.get("items", []):
         item = Item.from_dict(raw)
         run = _latest_run(conn, item.id)
         latest = None if conn is None else db_mod.latest_generation(conn, item.id)
         tag, label = _tag_of(item, run)
-        rows.append(
-            RowVM(
-                item=item,
-                tag=tag,
-                tag_label=label,
-                age=relative_age(item.changed_at or item.created, now),
-                source=_source_of(item),
-                run=run,
-                options=(latest or {}).get("options") or [],
-                options_at=(latest or {}).get("created_at") or "",
-                bucket=bucket_mod.bucket_of(raw, run.status if run is not None else None),
-            )
+        vm = RowVM(
+            item=item,
+            tag=tag,
+            tag_label=label,
+            age=relative_age(item.changed_at or item.created, now),
+            source=_source_of(item),
+            run=run,
+            options=(latest or {}).get("options") or [],
+            options_at=(latest or {}).get("created_at") or "",
         )
+        run_status = run.status if run is not None else None
+        vm.bucket = bucket_mod.bucket_of(raw, run_status)
+        if (vm.bucket == bucket_mod.TODO and conn is not None
+                and _preparing(vm, item.id in interpreting, now)):
+            vm.bucket = bucket_mod.bucket_of(raw, run_status, preparing=True)
+            if vm.bucket == bucket_mod.RUNNING and vm.tag != "new_report":
+                vm.tag, vm.tag_label = "preparing", tr("… 出选项中", "… preparing options")
+        rows.append(vm)
     # Stable sorts keep the store order for exact ties. The second pass makes
     # priority the primary key without reversing the recency within each group.
     oldest = datetime.min.replace(tzinfo=_tz())
@@ -470,7 +494,8 @@ def collect_stats(rows: list[RowVM], conn, cfg: dict[str, Any] | None = None,
         pending=sum(1 for r in rows if r.tag == "pending_confirm"),
         unread=sum(1 for r in rows if r.item.unread),
         new_report=sum(1 for r in rows if r.tag == "new_report"),
-        running=counts.get("running", 0),
+        # 「在跑」只算真在执行的；「执行中」分类里还有在等出选项的（_preparing）
+        running=sum(1 for r in rows if r.run is not None and r.run.status in db_mod.RUN_IN_FLIGHT),
         failed=sum(1 for r in rows if r.tag == "failed"),
         spark=widgets.sparkline(activity_series(conn, now)),
         actions_today=actions,

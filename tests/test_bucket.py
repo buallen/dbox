@@ -70,3 +70,16 @@ def test_their_reply_after_mine_still_pulls_back():
                                         {"time": "2026-12-09 10:05", "who": "Dave", "mine": False}))
         assert bucket.unanswered_reply(it)["who"] == "Dave", flag
         assert bucket.bucket_of(it) == "todo", flag
+
+
+def test_preparing_moves_my_turn_to_running():
+    # 12-10：还没出好选项的事项不进「轮到我」，先在「执行中」等
+    assert bucket.bucket_of(_item("todo"), preparing=True) == "running"
+    assert bucket.bucket_of(_item("waiting", **_reply(False, "2026-12-09 10:00")), preparing=True) == "running"
+
+
+def test_preparing_never_holds_back_a_decision_or_moves_other_tabs():
+    assert bucket.bucket_of(_item("todo", pending_confirm=True), preparing=True) == "todo"
+    assert bucket.bucket_of(_item("waiting"), preparing=True) == "waiting"
+    assert bucket.bucket_of(_item("snoozed"), preparing=True) == "snoozed"
+    assert bucket.bucket_of(_item("done"), preparing=True) == "ended"

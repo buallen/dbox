@@ -92,3 +92,74 @@ def test_reopened_item_gets_new_options_on_refresh():
         ok, n, errs = ag.pregenerate(core)
     assert (ok, n, errs) == (1, 1, [])
     sg.assert_called_once()
+
+
+# ---- 12-10：界面上没可选选项的事项先在「执行中」等，预生成要尽快给它们出 ----
+
+def _gen_opts(item, at, consumed=0):
+    with ag._conn() as c:
+        c.execute("INSERT INTO generations(item_id, basis_hash, kind, summary, situation, options_json, created_at, consumed) "
+                  "VALUES (?, 'h', 'suggest', '', '', ?, ?, ?)", (item, '[{"label": "x"}]', at, consumed))
+
+
+def test_usable_options():
+    assert not ag._has_usable_options('U1')                       # 从没出过
+    _gen_opts('U1', '2026-12-10 17:00')
+    assert ag._has_usable_options('U1')
+    _consume_latest('U1')
+    assert not ag._has_usable_options('U1')                       # 用过的不算
+    _gen_opts('U2', '2026-12-10 17:00')
+    with ag._runs_conn() as c:
+        c.execute("INSERT INTO runs(item_id, instruction, status, finished_at) VALUES ('U2', 'x', 'done', '2026-12-10 17:30')")
+    assert not ag._has_usable_options('U2')                       # 早于最近一次执行结束
+    with ag._conn() as c:
+        c.execute("INSERT INTO generations(item_id, basis_hash, kind, options_json, created_at) "
+                  "VALUES ('U3', 'h', 'interpret', '[{\"label\": \"x\"}]', '2026-12-10 17:00')")
+    assert ag._has_usable_options('U3')                           # 我写的决定在等确认
+
+
+def _pregen(items, **kw):
+    core = mock.Mock()
+    core.load.return_value = {'items': items}
+    core.now.return_value = datetime(2026, 12, 10, 17, 40)
+    core.reply_target.return_value = None
+    with mock.patch.object(ag, 'suggest', return_value=({'options': [{'label': 'x', 'actions': []}]}, None)) as sg, \
+            mock.patch.object(ag, 'cache_put'), mock.patch.object(ag, 'apply_digest'), \
+            mock.patch.object(ag, 'others_text', return_value=('', None)), \
+            mock.patch.object(ag, 'buckets', return_value={i['id']: 'todo' for i in items}):
+        ag.pregenerate(core, **kw)
+    return [c.args[0]['id'] for c in sg.call_args_list]
+
+
+def _it(i):
+    return {'id': i, 'title': 't', 'status': 'todo', 'priority': 'P1', 'history': [], 'unread': False, 'next': 'x'}
+
+
+def test_stale_options_regenerated_inside_the_gap():
+    # 选项 17:20 出、执行 17:30 结束，17:40 还在 60 分钟间隔内也要重出
+    _gen_opts('P1', '2026-12-10 17:20')
+    with ag._runs_conn() as c:
+        c.execute("INSERT INTO runs(item_id, instruction, status, finished_at) VALUES ('P1', 'x', 'done', '2026-12-10 17:30')")
+    assert _pregen([_it('P1')]) == ['P1']
+
+
+def test_only_missing_leaves_items_that_have_options():
+    with ag._conn() as c:
+        c.execute("INSERT INTO generations(item_id, basis_hash, kind, options_json, created_at) "
+                  "VALUES ('P2', 'other-basis', 'suggest', '[{\"label\": \"x\"}]', '2026-12-10 15:00')")
+    assert _pregen([_it('P2'), _it('P3')], only_missing=True) == ['P3']
+    assert _pregen([_it('P3')], only_missing=True, exclude={'P3'}) == []
+
+
+def test_lark_fill_backs_off_after_a_failure():
+    from dbox.engine import larkd
+    a = mock.Mock()
+    a.pregenerate.return_value = (0, 1, ['D9: boom'])
+    failed = {}
+    larkd.fill_missing_options(mock.Mock(), a, failed, now=1000)
+    assert failed == {'D9': 1000}
+    a.pregenerate.return_value = (0, 0, [])
+    larkd.fill_missing_options(mock.Mock(), a, failed, now=1100)
+    assert a.pregenerate.call_args.kwargs['exclude'] == {'D9'}
+    larkd.fill_missing_options(mock.Mock(), a, failed, now=1000 + larkd.OPTIONS_RETRY_S + 1)
+    assert a.pregenerate.call_args.kwargs['exclude'] == set()
