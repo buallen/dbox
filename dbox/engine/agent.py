@@ -955,9 +955,17 @@ def others_text(items, it, reply_target, query=''):
 PREGEN_MIN_GAP_MIN = 60   # 同一事项两次后台预生成至少隔 60 分钟（12-02 实测 483 次里 286 次落在执行中或 1 小时内重出）
 
 
+def _unused_cached(item_id, b):
+    """同一现状已有一批还没执行过的选项 → 不用重出。执行过的那批界面不再显示，不算。"""
+    with _conn() as c:
+        return c.execute("SELECT 1 FROM generations WHERE item_id=? AND basis_hash=? AND kind='suggest' "
+                         "AND IFNULL(consumed, 0)=0 LIMIT 1", (item_id, bhash(b))).fetchone() is not None
+
+
 def _pregen_skip(item_id, now_dt, min_gap_min):
     """有执行在排队/进行中（跑完现状还会变，现在出的选项马上作废），或刚出过选项不到 min_gap_min 分钟 → 跳过。
-    我真打开时缓存没命中会当场生成，不影响用。"""
+    最近那批选项我已经执行过（consumed）就不受间隔限制：界面不再给看用过的选项，不重出就只剩旧的「下一步」
+    （例：16:58 选项执行完关单，17:00 对方回 thanks 拉回轮到我，17:09 刷新因 60 分钟间隔没重出）。"""
     with _conn() as c:
         try:
             if c.execute("SELECT 1 FROM runs WHERE item_id=? AND status IN ('queued','running') LIMIT 1", (item_id,)).fetchone():
@@ -966,8 +974,9 @@ def _pregen_skip(item_id, now_dt, min_gap_min):
             pass
         if not min_gap_min:
             return False
-        row = c.execute("SELECT MAX(created_at) FROM generations WHERE item_id=? AND kind='suggest'", (item_id,)).fetchone()
-    if not row or not row[0]:
+        row = c.execute("SELECT created_at, IFNULL(consumed, 0) FROM generations WHERE item_id=? AND kind='suggest' "
+                        "ORDER BY id DESC LIMIT 1", (item_id,)).fetchone()
+    if not row or not row[0] or row[1]:
         return False
     try:
         from datetime import datetime
@@ -987,7 +996,7 @@ def pregenerate(core, limit=12, workers=2, min_gap_min=PREGEN_MIN_GAP_MIN):
     # 等对方的事项他真打开时会当场生成，不影响用。
     now_dt = core.now()
     bk = buckets(db['items'])
-    todo = [it for it in db['items'] if bk[it['id']] == 'todo' and not cache_get(it['id'], basis(it))
+    todo = [it for it in db['items'] if bk[it['id']] == 'todo' and not _unused_cached(it['id'], basis(it))
             and not _pregen_skip(it['id'], now_dt, min_gap_min)]
     todo.sort(key=lambda i: (0 if i.get('unread') else 1, {'P0': 0, 'P1': 1, 'P2': 2}[i['priority']]))
     todo = todo[:limit]
