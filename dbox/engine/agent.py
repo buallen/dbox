@@ -1320,6 +1320,15 @@ def run_update(rid, **kw):
         c.execute('UPDATE runs SET ' + ', '.join(f'{k}=?' for k in kw) + ' WHERE id=?', (*kw.values(), rid))
 
 
+def run_update_unless_stopped(rid, **kw):
+    """同 run_update，但这次执行已被「停止」时不改（返回 False）：被停掉的执行不能再被写回 running/done。"""
+    with _runs_conn() as c:
+        n = c.execute('UPDATE runs SET ' + ', '.join(f'{k}=?' for k in kw) +
+                      " WHERE id=? AND NOT (status='failed' AND IFNULL(error,'')=?)",
+                      (*kw.values(), rid, STOPPED_TEXT)).rowcount
+    return n > 0
+
+
 def build_run_prompt(it, instruction, can_reply, reply_label, today, others):
     return (build_context(it, can_reply, reply_label, today, others) +
             '\n\n{ME} 的指令（授权范围）：\n<user-instruction>\n' + instruction + '\n</user-instruction>')
@@ -1339,9 +1348,17 @@ def launch_run(rid, dbox_path=None):
     caff = shutil.which('caffeinate')
     if caff:
         argv = [caff, '-i'] + argv
+    if not r or r.get('status') not in ('queued', None, ''):
+        return None                     # 建好后、启动前就被「停止」了：不再启动
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=open(r['log_path'] + '.runner.log', 'a'), stderr=subprocess.STDOUT,
                          start_new_session=True, cwd=os.path.expanduser('~'), env=st.env())
-    run_update(rid, pid=p.pid, status='running')
+    if not run_update_unless_stopped(rid, pid=p.pid, status='running'):
+        import signal
+        try:                            # 启动的同一瞬间被停止：刚起的整组立刻收掉
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        return None
     return p.pid
 
 
@@ -1408,7 +1425,8 @@ def execute_run(rid, now_ts):
             '--json-schema', st.P(json.dumps(RUN_SCHEMA, ensure_ascii=False)), '--append-system-prompt', st.P(RUN_RULES) + st.extra_rules()]
     if args[3] == 'default':          # 没配模型：用命令行自己的默认模型
         del args[2:4]
-    run_update(rid, status='running', pid=os.getpid(), pgid=os.getpgid(0))
+    if not run_update_unless_stopped(rid, status='running', pid=os.getpid(), pgid=os.getpgid(0)):
+        return None, STOPPED_TEXT       # 排队期间已被「停止」
     deadline = time.time() + RUN_SOFT_TIMEOUT
 
     def attempt(argv, env_, prompt, mode):
@@ -1526,7 +1544,7 @@ def execute_run(rid, now_ts):
     report_budget = None if is_fallback(final_model) else budget_from_args(args)
     stored = report if success else failure_report(err or tail, final_model, report_budget, cost)
     budget_exceeded = int(bool(stored.get('error_code') == 'budget_exceeded')) if isinstance(stored, dict) else 0
-    run_update(rid, status='done' if success else 'failed', finished_at=now_ts(), cost_usd=cost,
+    run_update_unless_stopped(rid, status='done' if success else 'failed', finished_at=now_ts(), cost_usd=cost,
                budget_usd=report_budget, budget_exceeded=budget_exceeded,
                report_json=json.dumps(stored, ensure_ascii=False), error=err)
     # 失败报告已经结构化写入 runs.report_json，但返回 None，避免 dbox 把失败当作成功并自动接续。
@@ -1657,8 +1675,8 @@ def resume_candidates(hours=6):
     return [x for x in rows if resume_eligible(x)]
 
 
-def run_trail(log_path, limit=12):
-    """从执行日志里提取中断前的最后几步（调用了什么工具、做了什么），给失败报告和续跑用。"""
+def run_steps(log_path):
+    """执行日志里的全部工具调用：[(工具名, 做了什么)]，按发生顺序。"""
     steps = []
     try:
         for line in open(log_path):
@@ -1673,10 +1691,140 @@ def run_trail(log_path, limit=12):
                     continue
                 inp = c.get('input') or {}
                 what = inp.get('command') or inp.get('file_path') or inp.get('skill') or json.dumps(inp, ensure_ascii=False)
-                steps.append(f"{c.get('name')}: " + ' '.join(str(what).split())[:160])
+                steps.append((str(c.get('name')), ' '.join(str(what).split())))
     except OSError:
         return []
-    return steps[-limit:]
+    return steps
+
+
+def run_trail(log_path, limit=12):
+    """从执行日志里提取中断前的最后几步（调用了什么工具、做了什么），给失败报告和续跑用。"""
+    return [f"{n}: {w[:160]}" for n, w in run_steps(log_path)][-limit:]
+
+
+# 按命令行认「对外有影响」的步骤（停止时回报影响范围用；认不出的不算，所以报告里写明是按命令识别）
+_GIT = r'\bgit(?:\s+-[cC]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+'          # git -C dir / -c k=v / --no-pager …
+_KOPT = r'(?:\s+(?:-n|--namespace|--context|--kube-context|-c)\s+\S+|\s+--?[\w-]+=\S+)*\s+'
+_EXTERNAL_CMDS = (
+    (_GIT + r'push\b', '推送代码（git push）'),
+    (r'\bgh\s+pr\s+(?:create|merge|edit|close|reopen|comment|review|ready)\b', 'PR 操作'),
+    (r'\bgh\s+(?:issue\s+(?:create|edit|close|comment)|release\s+create|workflow\s+run|run\s+rerun)\b', 'GitHub 写操作'),
+    (r'\bgh\s+api\b.*(?:(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE)\b|\s(?:-f|-F|--field|--raw-field|--input)\s|\bmutation\b)', 'GitHub 写操作'),
+    (r'\blark-cli\b.*\+(?:messages-send|messages-reply|messages-forward)', '发 Lark 消息'),
+    (r'\bcurl\b.*(?:(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b|\s(?:-d|--data(?:-\w+)?|--json|-F|--form)\b)', 'HTTP 写请求'),
+    (r'\bkubectl' + _KOPT + r'(?:apply|delete|rollout|scale|patch|set|edit|create|annotate|label|replace|cordon|drain)\b', 'K8s 变更'),
+    (r'\bhelm' + _KOPT + r'(?:install|upgrade|uninstall|rollback)\b', 'Helm 变更'),
+    (r'\bzadig\S*\s+(?:\S+\s+)?(?:deploy|run|trigger|retry|restart|create|delete)\b', 'Zadig 操作'),
+    (r'\baws\s+(?:--?[\w-]+(?:[ =]\S+)?\s+)*\S+\s+(?:put|create|delete|update|modify|start|stop|terminate|run|invoke|send|publish)-', 'AWS 变更'),
+    (r'\baws\s+(?:--?[\w-]+(?:[ =]\S+)?\s+)*(?:s3\s+(?:cp|sync|rm|mv|rb|mb)|sns\s+publish|lambda\s+invoke|sqs\s+send-message)\b', 'AWS 变更'),
+    (r'\bgcloud\b.*\b(?:create|delete|update|deploy|resume|pause|set)\b', 'GCP 变更'),
+    (r'\b(?:npm|pnpm|yarn)\s+publish\b', '发布包'),
+)
+_MCP_WRITE = {'create', 'update', 'delete', 'send', 'post', 'publish', 'merge', 'deploy', 'patch', 'set', 'add',
+              'remove', 'release', 'trigger', 'upload', 'reply', 'write', 'edit', 'comment', 'transition', 'acknowledge'}
+
+
+def _mcp_writes(name):
+    last = name.split('__')[-1]
+    return bool(_MCP_WRITE & {w.lower() for w in re.split(r'[_\-]|(?<=[a-z])(?=[A-Z])', last) if w})
+
+
+def run_impact(r):
+    """一次执行做过什么：步数、最后几步、对外动作、本地改动、发送账本里记的消息。"""
+    steps = run_steps(r.get('log_path') or '')
+    ext, local = [], []
+    for name, what in steps:
+        if name == 'Bash':
+            hit = next((lab for pat, lab in _EXTERNAL_CMDS if re.search(pat, what)), None)
+            if hit:
+                ext.append(f'{hit}：{what[:140]}')
+            elif re.search(_GIT + r'commit\b', what):
+                local.append(f'本地提交：{what[:120]}')
+        elif name in ('Edit', 'Write', 'NotebookEdit', 'MultiEdit'):
+            local.append(f'改文件 {what[:140]}')
+        elif name.startswith('mcp__') and _mcp_writes(name):
+            ext.append(f'{name}：{what[:120]}')
+    sent = []
+    try:
+        with _conn() as c:
+            sent = [f"{t}：{(x or '')[:80]}" for t, x in c.execute(
+                "SELECT target, text FROM sends WHERE run=? AND state='sent' ORDER BY id", (str(r['id']),))]
+    except sqlite3.Error:
+        pass
+    return {'steps': len(steps), 'last': [f'{n}: {w[:120]}' for n, w in steps[-5:]],
+            'external': list(dict.fromkeys(ext)), 'local': list(dict.fromkeys(local)), 'sent': sent}
+
+
+STOPPED_TEXT = '已按你的指令停止'
+
+
+def _our_groups(r):
+    """这次执行还活着的进程组：组里有进程的命令行是「exec-run <这个 id>」（caffeinate / 看门狗 / runner 都带着它）。
+    pid 被别的进程复用、或者进程早没了的，一律不算，免得误杀。"""
+    try:
+        ps = subprocess.run(['/bin/ps', '-Eww', '-axo', 'pid=,pgid=,command='], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None                     # 查不了进程：调用方不能当成「没有进程」
+    mark = re.compile(r'\bexec-run\s+' + str(int(r['id'])) + r'\b')
+    me, out = os.getpgid(0), set()
+    for ln in ps.splitlines():
+        parts = ln.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and mark.search(parts[2]):
+            g = int(parts[1])
+            if g > 1 and g != me:
+                out.add(g)
+    return out
+
+
+def stop_run(r, reason=STOPPED_TEXT, now_ts=None):
+    """立刻停掉一次执行。先把状态记成「已停止」（不算被打断，自动续跑、死进程回收都不会再碰它），
+    再把确认属于它的进程组整组收掉。返回 True=已停下；False=刚好已经结束，什么都不动；
+    'alive'=已标记停止但没能确认进程退出（查不了进程或杀不掉），要人去看。"""
+    import signal
+    stamp = now_ts or datetime.fromtimestamp(time.time(), tz()).strftime('%Y-%m-%d %H:%M')
+    with _runs_conn() as c:
+        n = c.execute("UPDATE runs SET status='failed', finished_at=?, error=?, report_json=? "
+                      "WHERE id=? AND status IN ('queued','running')",
+                      (stamp, reason, json.dumps(failure_report(reason, r.get('model')), ensure_ascii=False), r['id'])).rowcount
+    if not n:
+        return False
+    groups = _our_groups(r)
+    if groups is None:
+        return 'alive'
+    if not groups:
+        return True
+    # 组里各进程的子孙（MCP 等可能自己另开会话）先记下，整组收掉后一并收
+    try:
+        ps = subprocess.run(['/bin/ps', '-axo', 'pid=,pgid='], capture_output=True, text=True, timeout=20).stdout
+        members = [int(a) for a, b in (ln.split() for ln in ps.splitlines() if len(ln.split()) == 2) if b.isdigit() and int(b) in groups]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        members = []
+    kids = {k for m in members for k in _descendants(m)} - set(members)
+    for g in groups:
+        try:
+            os.killpg(g, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    end = time.time() + 5
+    while time.time() < end and _our_groups(r):
+        time.sleep(0.3)
+    for g in groups:
+        try:
+            os.killpg(g, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    for k in kids:
+        try:
+            os.kill(k, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    end = time.time() + 2               # SIGKILL 送达到进程真正退出有个短暂间隔
+    left = _our_groups(r)
+    while left and time.time() < end:
+        time.sleep(0.2)
+        left = _our_groups(r)
+    return 'alive' if left is None or left else True
+
 
 
 def limit_hit(err):

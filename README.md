@@ -186,8 +186,8 @@ cmd = "/path/to/your-engine"
 ![Lark 卡片示意](docs/assets/lark-card.png)
 
 卡片固定长这样：标题（`D01 · 事项标题`，颜色按优先级）+「这件事」一句话和来源链接 +「现在卡在哪」+
-编号 1–3 的选项（每项一行理由）+ 永远存在的 `0. 关闭此项`。在卡片下面回复到话题做决定：回数字先给你一张
-确认卡，回「确认」才执行；`0` 永远是直接关闭且不再问你；直接写一句话，agent 会把它落成动作。
+编号 1–3 的选项（每项一行理由）+ 永远存在的 `0. 关闭此项`。在卡片下面回复到话题做决定：回数字直接执行；
+`0` 直接关闭；直接写一句话，agent 落成动作后执行；回「停止」立刻停掉正在跑的 agent 并回报做过的步骤和影响范围。
 
 接起来三步：
 
@@ -318,7 +318,7 @@ does the legwork and proposes up to 3 options you pick by number — only the ge
   `[engine] cmd` swaps in your own backend instead.
 - **Autonomy policy**: internal bookkeeping runs unattended, anything that leaves the box asks first.
 - **Optional Lark bot**: cards with numbered options, answered from a phone by replying `1`–`3` in the
-  card's thread (confirmed with `确认`; `0` closes), plus `列表` / `搜索 <word>` / `D12` in a DM.
+  card's thread (the option runs right away; `0` closes; `停止` stops a running agent), plus `列表` / `搜索 <word>` / `D12` in a DM.
 - **Your data stays local**: an `items.json` and a SQLite file; secrets are configured as a command
   that prints them, never stored in plaintext.
 
@@ -401,8 +401,8 @@ attachments), subscribed to `im.message.receive_v1` over the WebSocket long conn
 and an `app_secret_cmd` in your config, run `dbox lark whoami --email you@example.com --save` (writes
 `[me] lark_open_id`), then `dbox lark listen`. Or let your AI walk you through it (SETUP.md, step 6).
 Cards carry a title, a one-line summary with source links, where things stand, numbered options and an
-always-present `0. 关闭此项`; reply in the card's thread: a number gets a confirmation card, `确认`
-runs it, `0` closes. Card and bot text is Chinese only for now. Setup and limitations:
+always-present `0. 关闭此项`; reply in the card's thread: a number runs that option, `0` closes,
+`停止` stops a running agent and reports its steps and impact. Card and bot text is Chinese only for now. Setup and limitations:
 [docs/lark.md](docs/lark.md).
 
 ### Configuration

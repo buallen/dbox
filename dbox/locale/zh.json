@@ -67,7 +67,7 @@
   "opt.autopilot.dry_run.help": "只推演：不执行动作、不改事项、不发送、不推卡（仍会刷新和生成选项）",
   "opt.autopilot.no_refresh.help": "跳过刷新，直接用现有的跟踪状态",
   "opt.autopilot.no_think.help": "跳过生成选项，只跑已经生成好的",
-  "opt.autopilot.lark.help": "接上 Lark：自动回复经 Lark 发出，需要你确认的推确认卡",
+  "opt.autopilot.lark.help": "接上 Lark：自动回复经 Lark 发出，要你拍板的推卡片",
   "autopilot.need_once": "请显式加 --once（这条命令会真的执行动作；常驻由 launchd/systemd 定时触发）",
   "autopilot.lark_not_configured": "--lark 需要先配好 lark.app_id 与 lark.app_secret_cmd（见 docs/lark.md）",
   "autopilot.line.auto": "{id} 已自动处理：{option} → {detail}",

@@ -104,8 +104,8 @@ you guide them one step at a time and do everything else:
    ```
    (`--force` rewrites the config, so repeat the options from step 3.)
 4. Run `dbox lark listen` under launchd/systemd (`docs/launchd.md`, `docs/systemd.md`) so replies on
-   the cards are handled. Replies to people go out as the human themselves through `lark-cli`, and
-   only after they answer `确认` on a confirmation card.
+   the cards are handled. Replies to people go out as the human themselves through `lark-cli`, as soon
+   as they pick an option in the card's thread; `停止` stops a running agent and reports what it did.
 
 ## 7. Verify and hand over
 

@@ -1945,6 +1945,8 @@ def main(argv=None):
         if not ag.run_get(rid):
             sys.exit(f'没有 run {args[0] if args else ""}')
         report, err = ag.execute_run(rid, ts)
+        if err == ag.STOPPED_TEXT:       # 排队时就被「停止」了：停止那边已经记过历史
+            return
         r = ag.run_get(rid)
         resumable = (not report) and ag.resume_eligible(r)     # 只是被打断：自动续跑，不打扰 用户
         with locked():

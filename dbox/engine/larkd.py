@@ -4,16 +4,15 @@
   dbox push [ID..] [--dry-run] 立刻推送（= dbox lark push --now，不受时间窗限制）
   dbox lark refresh   先拉新消息、给缺选项的事项出选项，再立刻推送
   dbox lark listen    常驻：收我发给机器人的私聊
-  dbox lark status    看推过哪些卡、有没有待确认的动作
+  dbox lark status    看推过哪些卡、有没有待选的动作
 
 在事项卡片下面「回复到话题」：
-  1 / 2 / 3         选卡片上的第几个选项（先回一张确认卡，不会直接执行）
+  1 / 2 / 3         直接执行卡片上的第几个选项
   0                 直接关闭此项（不发消息，可在终端恢复）
-  先跑数…            自己下决策，agent 把它落成动作后回确认卡
-  确认 / 确认 2      执行这个话题里的确认卡（有两种理解时选第几个）
-  取消              放弃确认卡
-主聊天里：D12（推那一项的卡片）、列表、帮助；也兼容「D12 1」这种写法，回复会落到那张卡的话题里。
-只处理我本人（[me] lark_open_id）在私聊里发的消息；除「0 关闭此项」外，所有动作都要先回确认卡、回「确认」才执行。
+  先跑数…            自己下决策，agent 落成动作后直接执行（有两种理解时先回 1 / 2 选一个）
+  停止              立刻停掉这一项正在跑的 agent，回报已做的步骤和影响范围（主聊天里 = 停掉全部）
+主聊天里：D12（推那一项的卡片）、列表、帮助；也兼容「D12 1」「D12 停止」这种写法，回复会落到那张卡的话题里。
+只处理我本人（[me] lark_open_id）在私聊里发的消息。
 机器人应用：[lark] app_id / app_secret_cmd / api_base；推送时间窗：[lark] quiet_from / quiet_to / holiday_calendar / holiday_tag。
 """
 import json
@@ -29,7 +28,7 @@ import urllib.error
 import urllib.request
 
 PUSH_MAX = 5                                          # 一轮最多推几张，避免刷屏
-PENDING_TTL_MIN = 60                                  # 确认卡多久内回「确认」有效
+PENDING_TTL_MIN = 60                                  # 两种理解 / 外部群草稿多久内回「1」「已发」有效
 MSG_MAX_AGE_S = 900                                   # 断线重连后补投的旧消息不处理
 from . import conf
 from .conf import S, ensure
@@ -225,34 +224,13 @@ def decision_card(core, it, gen):
     lines.append("<font color='grey'>这件事不用再管了，直接关闭（不发任何消息，可在终端里恢复）</font>")
     els = [_intro(it, gen), _block('**现在卡在哪**\n' + md_safe(gen.get('situation') or it.get('next'), 500), 'default')]
     els.append({'tag': 'markdown', 'content': '\n'.join(lines)})
-    els.append({'tag': 'markdown', 'content': "<font color='grey'>在这张卡下面**回复到话题**：「1」选第 1 个（先给确认卡）· 「0」直接关闭此项 · 或直接写你的决定</font>"})
+    els.append({'tag': 'markdown', 'content': "<font color='grey'>在这张卡下面**回复到话题**：「1」直接执行第 1 个 · 「0」关闭此项 · 「停止」停掉正在跑的 agent · 或直接写你的决定</font>"})
     return _card(f"{it['id']} · {it['title']}", sub, PRI_TEMPLATE.get(it['priority'], 'blue'), 'robot_outlined', els)
 
 
 def handled_card(it, label, result):
     return _card(f"{it['id']} · {it['title']}", f"✓ 已处理 · {conf.stamp(None, '%m-%d %H:%M')}", 'green', 'done_outlined',
                  [_block(f"**{md_safe(label, 80)}**\n<font color='grey'>{md_safe(result, 300)}</font>")])
-
-
-def confirm_card(it, opts, describe, label_reply, origin=None):
-    els = []
-    if origin:
-        els.append({'tag': 'markdown', 'content': f"<font color='grey'>你写的：{md_safe(origin, 200)}</font>"})
-    sends = False
-    for k, o in enumerate(opts, 1):
-        head = (f"**{k}. " if len(opts) > 1 else '**') + md_safe(o['label'], 80) + '**'
-        rows = [head]
-        for a in o['actions']:
-            rows.append('· ' + md_safe(describe(a, label_reply), 200))
-            if a['type'] == 'reply':
-                sends = True
-                rows.append('> ' + md_safe(a['text'], 900).replace('\n', '\n> '))
-        els.append(_block('\n'.join(rows), 'grey'))
-    tail = '在本话题回「确认」执行' if len(opts) == 1 else '在本话题回「确认 1」或「确认 2」执行'
-    warn = "\n<font color='red'>确认后会以你的身份把上面的回复发到 Lark。</font>" if sends else ''
-    els.append({'tag': 'markdown', 'content': f"**{tail}** · 回「取消」放弃（{PENDING_TTL_MIN} 分钟内有效）{warn}"})
-    els.insert(0, _intro(it))
-    return _card(f"确认：{it['id']} · {it['title']}", '还没有执行任何动作', 'orange', 'warning_outlined', els)
 
 
 # ---------------- 存储（agent.db） ----------------
@@ -610,13 +588,11 @@ def _execute(core, ag, iid, o, origin=None, manual=False, surface='Lark'):
 
 # ---------------- 私聊指令 ----------------
 HELP = ("决策箱用法：在某张事项卡片下面「回复到话题」——\n"
-        "· 1 / 2 / 3 —— 选卡片上的第几个选项\n"
+        "· 1 / 2 / 3 —— 直接执行卡片上的第几个选项\n"
         "· 0 —— 直接关闭此项（不发消息）\n"
-        "· 直接写你的决定 —— agent 落成动作\n"
-        "· 确认 / 确认 2 —— 执行这个话题里的确认卡\n"
-        "· 取消 —— 放弃确认卡\n"
-        "在主聊天里：「搜索 关键词」找事项（跨全部状态）· 「推送」立刻推有新选项的卡 · 「刷新」先拉新消息、补出选项再推 · 「D12」推那一项的卡片 · 「列表」看轮到你的事项 · 「托管」/「托管 3h」看托管期间做了什么。\n"
-        "除「0」外，所有动作都要你回「确认」后才执行。")
+        "· 直接写你的决定 —— agent 落成动作后直接执行\n"
+        "· 停止 —— 立刻停掉这一项正在跑的 agent，回报已做的步骤和影响范围\n"
+        "在主聊天里：「停止」停掉全部正在跑的 agent · 「搜索 关键词」找事项（跨全部状态）· 「推送」立刻推有新选项的卡 · 「刷新」先拉新消息、补出选项再推 · 「D12」推那一项的卡片 · 「列表」看轮到你的事项 · 「托管」/「托管 3h」看托管期间做了什么。")
 
 
 def _open_pending(ag, iid=None):
@@ -632,10 +608,15 @@ def _open_pending(ag, iid=None):
 
 
 def _set_pending(ag, iid, card_mid, opts, origin):
-    with _db(ag) as c:          # 每个事项各自一张有效确认卡，不同话题互不干扰
+    with _db(ag) as c:          # 每个事项各自一份待选（两种理解 / 外部群草稿），不同话题互不干扰
         c.execute('UPDATE lark_pending SET state="superseded" WHERE state="open" AND item_id=?', (iid,))
         c.execute('INSERT INTO lark_pending(item_id, card_mid, options_json, origin, created_at) VALUES (?,?,?,?,?)',
                   (iid, card_mid, json.dumps(opts, ensure_ascii=False), origin, time.time()))
+
+
+def _clear_pending(ag, iid):
+    with _db(ag) as c:
+        c.execute('UPDATE lark_pending SET state="superseded" WHERE state="open" AND item_id=?', (iid,))
 
 
 def _close_pending(ag, pid, state):
@@ -715,65 +696,22 @@ def handle(core, ag, mid, text, root=None):
         except Exception as e:  # noqa: BLE001
             print(f"{time.strftime('%F %T')} 刷新指令失败（{mid}）：{e!r}", file=sys.stderr, flush=True)
             return reply_text(mid, f'刷新出错：{e}')
-    m = re.match(r'^(确认|执行|已发|ok|yes|y)\s*([12])?\s*$', rest if iid else text, re.I)
-    if m:
-        if not iid and not root:
-            return reply_text(mid, '请在对应确认卡的话题里回复「确认」；如果有多张确认卡，也可以写「D编号 确认」。')
-        p = _open_pending(ag, iid)
-        if not p:
-            return say(f'没有待确认的动作（确认卡 {PENDING_TTL_MIN} 分钟内有效）。')
-        k = int(m.group(2) or 1)
-        if k > len(p['options']):
-            return say(f"这张确认卡只有 {len(p['options'])} 个选项。")
-        _close_pending(ag, p['id'], 'running')
-        o = p['options'][k - 1]
-        try:
-            ok, res = execute(core, ag, p['item_id'], o, p['origin'], manual=bool(m.group(1) == '已发'))
-        except Exception as e:  # noqa: BLE001
-            ok, res = False, f'执行出错：{e}'
-        if not ok and str(res).startswith('EXTERNAL'):
-            # 外部群：Lark 不允许程序代发。把草稿给我，自己发出后回「已发」再执行其余动作
-            with _db(ag) as c:
-                c.execute('UPDATE lark_pending SET state="open", options_json=?, created_at=? WHERE id=?',
-                          (json.dumps([o], ensure_ascii=False), time.time(), p['id']))
-            drafts = '\n\n'.join(a['text'] for a in o['actions'] if a['type'] == 'reply')
-            say(f"没有发出（网页版也失败了：{str(res)[9:120]}），其余动作也还没做。\n"
-                '下面是草稿，复制后在 Lark 会话里自己发出，然后在本话题回「已发」，我再执行其余动作。')
-            return say(drafts)
-        _close_pending(ag, p['id'], 'done' if ok else 'failed')
-        it = core.find(core.load(), p['item_id'])
-        card_errors = []
-        if ok:
-            handled = handled_card(it, o['label'], res)
-            err = patch_card(p['card_mid'], handled)
-            if err:
-                card_errors.append(f'确认卡更新失败：{err}')
-            lc = latest_card(ag, p['item_id'])
-            if lc:
-                err = patch_card(lc[1], handled)
-                if err:
-                    card_errors.append(f'事项卡更新失败：{err}')
-                else:
-                    with _db(ag) as c:
-                        c.execute('UPDATE lark_cards SET state="handled" WHERE message_id=?', (lc[1],))
-        result_text = ('✓ ' if ok else '✗ ') + res
-        if card_errors:
-            result_text += '；' + '；'.join(card_errors) + '（本地动作已完成，请稍后手动刷新卡片）'
-        return say(result_text)
+    if STOP_WORD.match(rest if iid else text):
+        if root and not iid:
+            return reply_text(mid, '找不到这个话题对应的事项，没有停止任何执行。在私聊主界面发「停止」会停掉全部。')
+        return say(stop_report(core, ag, iid))
 
-    if re.match(r'^(取消|算了|cancel|no|n)\s*$', rest if iid else text, re.I):
-        if not iid and not root:
-            return reply_text(mid, '请在对应确认卡的话题里回复「取消」；如果有多张确认卡，也可以写「D编号 取消」。')
-        p = _open_pending(ag, iid)
-        card_err = None
+    if re.match(r'^已发\s*$', rest if iid else text):   # 外部群：我自己发出后回「已发」，再做其余动作
+        p = _open_pending(ag, iid) if iid else None
+        if not p or len(p['options']) != 1:
+            return say('没有等你自己发出的草稿。')
+        return _run(core, ag, p['item_id'], p['options'][0], p['origin'], say, pend=p, manual=True)
+
+    if re.match(r'^(取消|算了|cancel)\s*$', rest if iid else text, re.I):
+        p = _open_pending(ag, iid) if iid else None
         if p:
             _close_pending(ag, p['id'], 'cancelled')
-            card_err = patch_card(p['card_mid'], _card('已取消', '没有执行任何动作', 'grey', 'close_outlined',
-                                                        [_block(f"{p['item_id']} 的这张确认卡已取消。")]))
-        msg = '已取消，没有执行任何动作。' if p else '没有待确认的动作。'
-        if card_err:
-            msg += f'（卡片更新失败：{card_err}）'
-        return say(msg)
+        return say('已取消，没有执行任何动作。' if p else '没有待选的动作。')
 
     if not iid:
         if re.match(r'^(列表|list|ls)\s*$', text, re.I):
@@ -805,9 +743,7 @@ def handle(core, ag, mid, text, root=None):
             ok, res = False, f'执行出错：{e}'
         if not ok:
             return say('✗ ' + str(res))
-        p = _open_pending(ag, iid)
-        if p:
-            _close_pending(ag, p['id'], 'cancelled')
+        _clear_pending(ag, iid)
         it = core.find(core.load(), iid)
         lc = latest_card(ag, iid)
         note = ''
@@ -821,35 +757,130 @@ def handle(core, ag, mid, text, root=None):
         return say(f'✓ {iid} 已关闭{note}。要恢复：终端里选中它按 t。')
 
     if re.fullmatch(r'[1-3]', rest):
+        k = int(rest)
+        p = _open_pending(ag, iid)
+        if p and len(p['options']) > 1:          # 刚才那条「两种理解」里选一个
+            if k > len(p['options']):
+                return say(f"只有 {len(p['options'])} 种理解。")
+            return _run(core, ag, iid, p['options'][k - 1], p['origin'], say, pend=p)
         lc = latest_card(ag, iid)
         cur = ag.cache_get(iid, ag.basis(it))
         gen = gen_by_id(ag, lc[0]) if lc else cur          # 没推过卡片就用当前现状的选项（和终端里看到的一致）
         if not gen or not gen.get('options'):
             return say(f"{iid} 现在没有现成的选项。直接写你的决定也行。")
-        k = int(rest)
         if k > len(gen['options']):
             return say(f"{iid} 的卡片只有 {len(gen['options'])} 个选项。")
-        o = gen['options'][k - 1]
-        cmid, err = card(confirm_card(it, [o], ag.describe, label))
-        if err:
-            return say(f'确认卡发送失败：{err}')
-        _set_pending(ag, iid, cmid, [o], None)
-        if lc and not (cur and cur.get('gid') == lc[0]):
-            say('（注意：卡片推出后这一项又有新动静，选项可能过时）')
-        return None
+        stale = bool(lc and not (cur and cur.get('gid') == lc[0]))
+        return _run(core, ag, iid, gen['options'][k - 1], None, say, stale=stale)
 
-    say(f'收到，正在把你的决定落成 {iid} 的动作（约半分钟）…')
+    say('收到，处理中…')
     others, rid = ag.others_text(db['items'], it, core.reply_target, rest)
     res, err = ag.interpret(it, rest, bool(tgt), label, core.now().strftime('%Y-%m-%d %H:%M（%a）'), core.parse_until,
                             others=others, reply_items=rid)
     if not res:
         return say(f'没能落成动作：{err}\n换个说法再发一次，或回到终端里处理。')
     opts = res['options'][:2]
-    cmid, err = card(confirm_card(it, opts, ag.describe, label, origin=rest))
-    if err:
-        return say(f'确认卡发送失败：{err}')
-    _set_pending(ag, iid, cmid, opts, rest)
-    return None
+    if len(opts) == 1:
+        return _run(core, ag, iid, opts[0], rest, say)
+    _set_pending(ag, iid, '', opts, rest)
+    rows = ['有两种理解，回「1」或「2」执行其中一个（不回就不执行）：']
+    for k, o in enumerate(opts, 1):
+        rows.append(f"{k}. {o['label']}")
+        for a in o['actions']:
+            rows.append('   · ' + ag.describe(a, label) + (a['text'][:300] if a['type'] == 'reply' else ''))
+    return say('\n'.join(rows))
+
+
+def _run(core, ag, iid, o, origin, say, pend=None, manual=False, stale=False):
+    """直接执行一个选项，回一行结果，并把事项卡改成「已处理」。"""
+    if pend:
+        _close_pending(ag, pend['id'], 'running')
+    try:
+        ok, res = execute(core, ag, iid, o, origin, manual=manual)
+    except Exception as e:  # noqa: BLE001
+        ok, res = False, f'执行出错：{e}'
+    if not ok and str(res).startswith('EXTERNAL'):
+        # 外部群：Lark 不允许程序代发。把草稿给我，自己发出后回「已发」再执行其余动作
+        if pend:
+            _close_pending(ag, pend['id'], 'superseded')
+        _set_pending(ag, iid, '', [o], origin)
+        say(f"没发出（网页版也失败了：{str(res)[9:120]}），其余动作也还没做。复制下面的草稿自己发出后，在本话题回「已发」。")
+        return say('\n\n'.join(a['text'] for a in o['actions'] if a['type'] == 'reply'))
+    if not ok:
+        # 没执行成、且确定一条都没发出去（最多一条回复，失败就是它没发出）：这份待选留着，回同一个数字 /「已发」可以重试。
+        # 多条回复的可能前面几条已经发出，重试会重发，不留。
+        retry = (sum(a['type'] == 'reply' for a in o['actions']) <= 1 or manual) and not str(res).startswith('执行出错')
+        if pend:
+            if retry:
+                with _db(ag) as c:
+                    c.execute('UPDATE lark_pending SET state="open", created_at=? WHERE id=?', (time.time(), pend['id']))
+            else:
+                _close_pending(ag, pend['id'], 'failed')
+        return say('✗ ' + str(res))
+    if pend:
+        _close_pending(ag, pend['id'], 'done')
+    _clear_pending(ag, iid)           # 执行成了：之前没选的「两种理解」/草稿作废，免得之后回「1」执行到旧的
+    tail = []
+    if '已派 agent' in res:
+        tail.append('回「停止」可随时中止')
+    if stale:
+        tail.append('注意：卡片推出后这一项又有新动静')
+    it = core.find(core.load(), iid)
+    lc = latest_card(ag, iid)
+    if lc and it:
+        err = patch_card(lc[1], handled_card(it, o['label'], res))
+        if err:
+            tail.append(f'卡片没更新：{err}')
+        else:
+            with _db(ag) as c:
+                c.execute('UPDATE lark_cards SET state="handled" WHERE message_id=?', (lc[1],))
+    return say('✓ ' + res + ('（' + '；'.join(tail) + '）' if tail else ''))
+
+
+# ---------------- 停止 ----------------
+STOP_WORD = re.compile(r'^\s*(停止|停|stop|中止|终止)\s*$', re.I)
+STOP_MSG = re.compile(r'^\s*(?:d\d+\s*[:：,，]?\s*)?(停止|停|stop|中止|终止)\s*$', re.I)
+
+
+def stop_report(core, ag, iid=None):
+    """立刻停掉正在跑的执行（iid=只停这一项），返回每次执行做过的步骤和影响范围。"""
+    rows = [r for r in ag.runs_list(active_only=True)
+            if r['status'] in ('queued', 'running') and (not iid or r['item_id'] == iid)]
+    if not rows:
+        return f'{iid} 没有正在执行的任务。' if iid else '没有正在执行的任务。'
+    out = []
+    for r in rows:
+        st = ag.stop_run(r, now_ts=core.ts())
+        if st is False:
+            out.append(f"{r['item_id']} run {r['id']} 刚好已经结束，没有停（结果看报告）。")
+            continue
+        imp = ag.run_impact(r)
+        ext = [f'发出消息 → {x}' for x in imp['sent']] + imp['external']
+        head = '■ 已停止' if st is True else '⚠ 已标记停止，但没能确认进程已退出（请在终端用 ps 查 exec-run ' + str(r['id']) + '）'
+        lines = [f"{head} {r['item_id']} run {r['id']}：{r['instruction'][:60]}",
+                 f"做了 {imp['steps']} 步" + ('，最后几步：' if imp['last'] else '（还没开始调用工具）')]
+        lines += ['  - ' + x for x in imp['last']]
+        lines.append('对外影响：' + ('无' if not ext else ''))
+        lines += ['  - ' + x for x in ext[:10]] + ([f'  - ……还有 {len(ext) - 10} 项'] if len(ext) > 10 else [])
+        lines.append('本地改动：' + ('无' if not imp['local'] else ''))
+        lines += ['  - ' + x for x in imp['local'][:6]] + ([f"  - ……还有 {len(imp['local']) - 6} 项"] if len(imp['local']) > 6 else [])
+        out.append('\n'.join(lines))
+        note = (f"已停止 run {r['id']}（Lark「停止」）：做了 {imp['steps']} 步；对外影响 {len(ext)} 项"
+                + (('：' + '；'.join(ext[:5])[:300]) if ext else '') + f"；本地改动 {len(imp['local'])} 项")
+        try:
+            with core.locked(timeout=600):
+                db = core.load()
+                x = next((z for z in db['items'] if z['id'] == r['item_id']), None)
+                if x is not None:
+                    x.setdefault('history', []).append({'at': core.ts(), 'by': 'kan', 'note': note})
+                    if x['status'] in ('waiting', 'snoozed'):
+                        x['status'] = 'todo'
+                        x.pop('snooze_until', None)
+                    x['unread'] = True
+                    core.save(db)
+        except Exception as e:  # noqa: BLE001 - 进程已经停了，记历史失败不能让回报丢掉
+            out.append(f"（{r['item_id']} 的处理记录没写进去：{e}）")
+    return '\n\n'.join(out) + '\n\n（影响按执行日志里的命令识别；要看全部步骤，在终端打开该事项的报告/日志。）'
 
 
 def listen():
@@ -862,17 +893,19 @@ def listen():
     from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
     q = queue.Queue()
 
+    def run_one(mid, text, root):
+        try:
+            handle(load_core(), load_agent_mod(), mid, text, root)
+        except Exception as e:  # noqa: BLE001
+            print(f"{time.strftime('%F %T')} 处理 {mid} 出错：{e!r}", flush=True)
+            try:
+                reply_text(mid, f'处理出错：{e}')
+            except Exception:  # noqa: BLE001
+                pass
+
     def worker():
         while True:
-            mid, text, root = q.get()
-            try:
-                handle(load_core(), load_agent_mod(), mid, text, root)
-            except Exception as e:  # noqa: BLE001
-                print(f"{time.strftime('%F %T')} 处理 {mid} 出错：{e!r}", flush=True)
-                try:
-                    reply_text(mid, f'处理出错：{e}')
-                except Exception:  # noqa: BLE001
-                    pass
+            run_one(*q.get())
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -909,6 +942,9 @@ def listen():
         except ValueError:
             text = ''
         print(f"{time.strftime('%F %T')} 收到：{text[:80]}", flush=True)
+        if STOP_MSG.match(text):      # 停止不排队：前面可能正有一条执行占着处理线程
+            threading.Thread(target=run_one, args=(m.message_id, text, m.root_id or None), daemon=True).start()
+            return
         q.put((m.message_id, text, m.root_id or None))
 
     handler = lark.EventDispatcherHandler.builder('', '').register_p2_im_message_receive_v1(on_msg).build()
@@ -922,7 +958,7 @@ def status(core=None):
         for r in c.execute('SELECT item_id, gid, sent_at, state FROM lark_cards ORDER BY sent_at DESC LIMIT 15'):
             print('卡片', *r)
         for r in c.execute('SELECT id, item_id, state, origin FROM lark_pending ORDER BY id DESC LIMIT 5'):
-            print('确认卡', *r)
+            print('待选', *r)
 
 
 def main(argv, core=None):
