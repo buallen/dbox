@@ -110,6 +110,7 @@ class Settings:
         self.web_plugin = str(snd.get('web_plugin') or '')
         self.send_review = snd.get('review', True) is not False
         self.no_new_topics = [str(x) for x in snd.get('no_new_topics') or [] if str(x).strip()]
+        self.apply_helpers = {os.path.basename(str(x).strip()) for x in snd.get('apply_helpers') or [] if str(x).strip()}
         self.path_extra = [os.path.expanduser(str(p)) for p in (self.cfg.get('engine') or {}).get('path') or []]
         self.no_agent = False          # set by --dry-run: never start a model call
         self.no_save = False           # set by --dry-run: never write items.json

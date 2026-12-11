@@ -164,12 +164,26 @@ def test_a_transition_through_an_unknown_base_is_held_when_the_host_is_named():
     assert _gate(cmd) and postgate.held_for('D1')[0]['kind'] == 'jira'
 
 
-def test_ps_jira_helper_is_held_only_with_apply():
-    assert _gate('python3 ~/bin/ps-jira.py comment PS-1 "hello"') is None          # dry-run only prints
-    assert _gate('python3 ~/bin/ps-jira.py --apply comment PS-1 "Root cause: X (未验证)"')
-    assert _gate("python3 ~/bin/ps-jira.py --apply transition PS-1 'Pending_CSC'")
+HELPER_BODY = "import requests\nrequests.post('https://x.atlassian.net/rest/api/2/issue/PS-1/comment', json={})\n"
+
+
+def test_a_configured_ticket_helper_is_held_only_with_apply(reconfigure, tmp_path):
+    reconfigure(send={'web_plugin': '', 'review': True, 'no_new_topics': [], 'apply_helpers': ['ticket-helper.py']})
+    helper = tmp_path / 'ticket-helper.py'
+    helper.write_text(HELPER_BODY)
+    assert _gate(f'python3 {helper} comment PS-1 "hello"') is None          # dry-run only prints
+    assert _gate(f'python3 {helper} --apply comment PS-1 "Root cause: X (未验证)"')
+    assert _gate(f"python3 {helper} --apply transition PS-1 'Pending_CSC'")
     a, b = postgate.held_for('D1')
-    assert a['kind'] == 'jira' and '未验证' in a['text'] and 'transition' in b['target']
+    assert a['kind'] == 'jira' and '未验证' in a['text'] and a['target'].startswith('ticket-helper comment PS-1')
+    assert 'transition' in b['target']
+
+
+def test_an_unconfigured_helper_that_posts_inside_is_refused_not_passed(tmp_path):
+    helper = tmp_path / 'ticket-helper.py'
+    helper.write_text(HELPER_BODY)
+    assert '脚本里对外发东西' in _gate(f'python3 {helper} --apply comment PS-1 "hi"')
+    assert postgate.held_for('D1') == []
 
 
 def test_other_lark_writes_are_held():
@@ -260,6 +274,14 @@ def test_the_hook_fails_closed_on_a_post_when_the_gate_breaks(monkeypatch):
         assert rc == 2 and '闸出错' in err
         rc, _ = _hook_run({'tool_name': 'Bash', 'tool_input': {'command': 'ls -la'}}, monkeypatch)
         assert rc == 0
+
+
+def test_the_hook_fails_closed_on_a_configured_helper_when_the_gate_breaks(reconfigure, monkeypatch):
+    reconfigure(send={'web_plugin': '', 'review': True, 'no_new_topics': [], 'apply_helpers': ['ticket-helper.py']})
+    with mock.patch.object(postgate, 'gate', side_effect=RuntimeError('boom')):
+        rc, err = _hook_run({'tool_name': 'Bash', 'tool_input': {
+            'command': 'python3 /opt/t/ticket-helper.py --apply comment PS-1 hi'}}, monkeypatch)
+        assert rc == 2 and '闸出错' in err
 
 
 def test_mcp_matcher_is_in_the_run_settings():

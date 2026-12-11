@@ -25,7 +25,7 @@ PENDING_S = 600                  # 发送中（还没确认成功）的预占，
 CONFIRM_S = 600                  # 我在界面/卡片里被「最近发过」拦下后，10 分钟内再选同一条就算确认
 AGAIN = 'DBOX_SEND_AGAIN=1'
 # 闸本身出错时用来判断「像不像外发」的粗略特征（engine/postgate.py 细分）
-OUTWARD_HINT = re.compile(r'lark-cli|dbox_web|\bgh\s+(pr|issue|api|release)\b|atlassian\.net|api\.github\.com|open\.(larksuite\.com|feishu\.cn)|ps-jira|mcp__', re.I)
+OUTWARD_HINT = re.compile(r'lark-cli|dbox_web|\bgh\s+(pr|issue|api|release)\b|atlassian\.net|api\.github\.com|open\.(larksuite\.com|feishu\.cn)|mcp__', re.I)
 
 
 def _conn():
@@ -198,6 +198,14 @@ def parse_sends(command):
     return out
 
 
+def _names_helper(raw):
+    """闸出错时的兜底判断：hook 输入里是否出现 `[send] apply_helpers` 配的工单脚本名（配置本身坏了就当没有）。"""
+    try:
+        return any(h in raw for h in ensure().apply_helpers)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _lark_cli_names():
     """认作 lark-cli 的命令名：默认的 lark-cli，加上 [lark] cli 配的那个（完整路径和文件名都认）。"""
     cli = ensure().lark_cli
@@ -286,7 +294,7 @@ def main(argv=None):
         try:
             return _hook(stage)
         except Exception as e:  # noqa: BLE001
-            if os.environ.get('DBOX_RUN_ID') and OUTWARD_HINT.search(raw):
+            if os.environ.get('DBOX_RUN_ID') and (OUTWARD_HINT.search(raw) or _names_helper(raw)):
                 print(f'决策箱外发审阅闸出错（{type(e).__name__}: {e}），这条看起来是对外发出的命令，按规则不执行。'
                       '改用一条直接的 lark-cli / gh / curl 命令重试；仍出错就写进报告。', file=sys.stderr)
                 return 2

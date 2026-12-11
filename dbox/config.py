@@ -66,7 +66,10 @@ DEFAULTS: dict[str, Any] = {
     # comments, ticket edits) is held until I approve it, then sent exactly as
     # written; full auto-handling never sends a reply on its own either.
     # `no_new_topics`: chat ids where nobody may start a new topic.
-    "send": {"web_plugin": "", "review": True, "no_new_topics": []},
+    # `apply_helpers`: file names of local ticket helpers that post only when run
+    # as `<helper> --apply comment|transition|sync-cb|clone|attach <ticket> …`
+    # (without --apply they only print); such a call is held like any other post.
+    "send": {"web_plugin": "", "review": True, "no_new_topics": [], "apply_helpers": []},
     # Who the agent may answer without asking first (dbox/policy.py:
     # contact_whitelisted). Entries are matched against a reply action's `to`
     # or, when it has none, against every name in the item's `who` field.

@@ -472,8 +472,13 @@ def _lark_outward(rest):
     return False
 
 
-def _ps_jira(seg, i):
-    """~/bin/ps-jira.py --apply comment|transition|sync-cb|clone|attach … (without --apply it only prints)."""
+def _is_apply_helper(t):
+    return os.path.basename(t) in ensure().apply_helpers
+
+
+def _apply_helper(seg, i):
+    """A local ticket helper named in `[send] apply_helpers`:
+    `<helper> --apply comment|transition|sync-cb|clone|attach …` posts; without --apply it only prints."""
     rest = seg[i + 1:]
     if '--apply' not in rest:
         return None
@@ -484,7 +489,8 @@ def _ps_jira(seg, i):
     args = [w for w in words if w != sub]
     body = next((w for w in args[1:] if not w.startswith('-')), None) if sub in ('comment', 'sync-cb') else None
     text = _read(os.path.expanduser(body[1:])) if body and body.startswith('@') else body
-    return {'kind': 'jira', 'target': f"ps-jira {sub} {' '.join(args[:2])}".strip(),
+    name = re.sub(r'\.(py|sh)$', '', os.path.basename(seg[i]))
+    return {'kind': 'jira', 'target': f"{name} {sub} {' '.join(args[:2])}".strip(),
             'text': text or ' '.join(args)}
 
 
@@ -553,8 +559,8 @@ def classify(command, cwd=None):
                 got = _curl(seg, i, scwd, command, outs)
             elif base in ('wget', 'http', 'https', 'xh', 'xhs'):
                 got = _other_http(seg, i, command)
-            elif base == 'ps-jira.py' or base == 'ps-jira':
-                got = _ps_jira(seg, i)
+            elif _is_apply_helper(t):
+                got = _apply_helper(seg, i)
             elif base in web_names:
                 got = _web_json(seg, i)
             elif base in lark_names or t in lark_names:
@@ -590,8 +596,8 @@ def _script_posts(raw, cwd, command=None):
     texts = []
     for seg in _segments(command):
         k = _interp_seg(seg)
-        if k is None or any(os.path.basename(t) in ('ps-jira.py', 'ps-jira') for t in seg):
-            continue                      # ps-jira.py is read as a command of its own (_ps_jira)
+        if k is None or any(_is_apply_helper(t) for t in seg):
+            continue                      # a configured helper is read as a command of its own (_apply_helper)
         if seg[k + 1:k + 2] == ['-n'] and re.match(r'^(ba|z)?sh$', os.path.basename(seg[k])) \
                 or seg[k + 1:k + 3] in (['-m', 'py_compile'], ['-m', 'compileall']):
             continue                      # a syntax check reads the script without running it
