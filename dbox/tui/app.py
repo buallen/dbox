@@ -664,6 +664,19 @@ def _action_rows(actions: Any, width: int, indent: int, attr: int) -> list[tuple
     return rows
 
 
+def _precheck_lines(opt: dict[str, Any]) -> list[str]:
+    """选项带 precheck 时，在「将执行」上方说明派出前先核对什么、没满足会怎样。"""
+    pc = opt.get("precheck")
+    if not isinstance(pc, dict):
+        return []
+    items = [f"claude-{k}" for k in pc.get("keychain") or []] + [str(f) for f in pc.get("paths") or []]
+    if not items:
+        return []
+    then = tr("没满足就挂起，补好后自动继续", "if not, wait and continue once it is") if opt.get("auto_continue") \
+        else tr("没满足就不派 agent", "if not, no agent is started")
+    return [tr(f"先在本机核对：{'、'.join(items)}", f"checks locally first: {', '.join(items)}"), then]
+
+
 def _priority_attr(priority: str) -> int:
     if priority == "P0":
         return theme.THEME.attr("error", bold=True) if not theme.THEME.mono else curses.A_BOLD
@@ -1217,6 +1230,8 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
             acts = _action_rows(opt.get("actions"), iw - 2, 6, 0)
             rows.append(("│", dim))
             rows.append((tr("│      将执行", "│      Will do"), curses.A_BOLD))
+            for line in _precheck_lines(opt):
+                rows.append((layout.truncate(f"│        {line}", iw - 2), dim))
             rows.extend((f"│{text[1:]}", attr) for text, attr in acts)
             if not acts:
                 rows.append((tr("│        没有可执行的动作：按 i 自己写决定，或 g 重新出选项", "│        no actions: press i to write your decision, or g for new options"), dim))
@@ -2003,7 +2018,9 @@ class App:
             self.message = tr("这个选项没有可执行的动作：按 i 自己写决定，或按 g 重新出选项", "this option has no actions: press i to write your decision, or g for new options")
             return
         pending = self.interpreted.get(cur.item.id)
-        self._execute(cur.item.id, {"label": _opt_text(opt), "actions": opt["actions"]},
+        chosen = {"label": _opt_text(opt), "actions": opt["actions"]}
+        chosen.update({k: opt[k] for k in ("precheck", "auto_continue") if opt.get(k)})
+        self._execute(cur.item.id, chosen,
                       _opt_text(opt), origin=pending["text"] if pending else "",
                       gid=pending.get("gid") if pending else None)
 

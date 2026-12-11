@@ -243,3 +243,12 @@ def test_pending_confirmation_shows_even_without_options(conn, tmp_path: Path) -
     # 我写的决定在等确认时照常显示在「轮到我」
     rows = _rows_at([_item(pending_confirm=True)], conn, tmp_path, "2026-12-01 18:25")
     assert rows[0].bucket == "todo"
+
+
+def test_precheck_is_shown_before_the_actions():
+    from dbox.tui import app as app_mod
+    opt = {"label": "x", "actions": [], "precheck": {"keychain": ["K1"], "paths": ["/tmp/f"]}}
+    lines = app_mod._precheck_lines(opt)
+    assert "claude-K1" in lines[0] and "/tmp/f" in lines[0] and "不派" in lines[1]
+    assert "自动继续" in app_mod._precheck_lines(dict(opt, auto_continue=True))[1]
+    assert app_mod._precheck_lines({"label": "x", "actions": []}) == []

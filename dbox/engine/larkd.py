@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 
 PUSH_MAX = 5                                          # 一轮最多推几张，避免刷屏
 PENDING_TTL_MIN = 60                                  # 两种理解 / 外部群草稿多久内回「1」「已发」有效
@@ -443,9 +444,74 @@ def _mark_failed(core, iid, o, why, surface):
         pass
 
 
+PRECHECK_REPEAT_S = 86400       # 这么久内同一个前提第二次没满足，就改成补好后自动继续
+AUTO_CONTINUE_MAX_S = 3 * 86400  # 自动继续最多等这么久，过了放回「轮到我」
+
+
+def _age_s(core, stamp):
+    try:
+        then = datetime.strptime(str(stamp), '%Y-%m-%d %H:%M')
+    except ValueError:
+        return float('inf')
+    return (core.now().replace(tzinfo=None) - then).total_seconds()
+
+
+def _park(core, x, o, what, surface, why):
+    """把选项挂起：事项进「等对方」，后台核对前提，满足了自动执行（12-11）。"""
+    x['auto_continue'] = {'label': o['label'], 'actions': o['actions'], 'precheck': o['precheck'],
+                          'since': core.ts(), 'surface': surface}
+    x.pop('precheck_miss', None)
+    if x['status'] != 'waiting':
+        x['status'] = 'waiting'
+        x.pop('snooze_until', None)
+        x.pop('snooze_from', None)
+    x['next'], x['next_by'] = f'补好后自动继续：{what}（每 2 分钟核对一次）'[:160], 'kan'
+    x['unread'] = False
+    x.setdefault('history', []).append({'at': core.ts(), 'by': 'kan', 'note':
+        f"选了「{o['label']}」（{surface}），{why}：{what}。改成补好后自动继续，没有派 agent"})
+
+
+def _precheck_gate(core, ag, iid, o, surface):
+    """选项写了 precheck（「我已在本机做完 X」）：先在本机核对，没做完就不派 agent。
+    返回 None=前提已满足，照常执行；否则返回 (ok, 说明)。同一前提连着第二次没满足，改成补好后自动继续。"""
+    pc = ag.clean_precheck(o.get('precheck'))
+    if not pc:
+        return None
+    miss = ag.precheck_missing(pc)
+    if not miss:
+        return None
+    what = '；'.join(miss)
+    hint = pc['hint'].rstrip('。.') + '。' if pc.get('hint') else ''
+    key = json.dumps([sorted(pc['keychain']), sorted(pc['paths'])])
+    o = dict(o, precheck=pc)
+    with core.locked(timeout=600):
+        db = core.load()
+        x = next((z for z in db['items'] if z['id'] == iid), None)
+        if x is None:
+            return False, f'{iid} 已不存在'
+        prev = x.get('precheck_miss') or {}
+        park = bool(o.get('auto_continue')) or (prev.get('key') == key and _age_s(core, prev.get('at')) < PRECHECK_REPEAT_S)
+        if park:
+            _park(core, x, o, what, surface, '前提还没满足' if o.get('auto_continue') else '前提第二次没满足')
+        else:
+            x['precheck_miss'] = {'key': key, 'at': core.ts()}
+            x.setdefault('history', []).append({'at': core.ts(), 'by': 'kan', 'note':
+                f"选了「{o['label']}」（{surface}），但前提还没满足：{what}。没有派 agent"})
+        core.save(db)
+    if park:
+        ag.consume_suggestions(iid)
+        return True, f'前提还没满足（{what}），没有派 agent；已放进「等对方」，补好后 2 分钟内自动继续。{hint}'
+    return False, f'没有派 agent，前提还没满足：{what}。{hint}再选一次同样的选项，会改成补好后自动继续'
+
+
 def execute(core, ag, iid, o, origin=None, manual=False, surface='Lark'):
     """返回 (ok, 结果说明)。回复以我身份经 lark-cli 发；其余写决策箱；run 派 agent。
-    回复没发出去时什么动作都不做，并把事项放回「轮到我」。"""
+    回复没发出去时什么动作都不做，并把事项放回「轮到我」。
+    选项带 precheck 时先在本机核对前提，没满足就不执行（见 _precheck_gate）。"""
+    if o.get('precheck'):
+        gate = _precheck_gate(core, ag or core.load_agent(), iid, o, surface)
+        if gate is not None:
+            return gate
     ok, res = _execute(core, ag, iid, o, origin, manual, surface)
     if not ok:
         _mark_failed(core, iid, o, res[len('EXTERNAL:'):] if str(res).startswith('EXTERNAL:') else res, surface)
@@ -535,6 +601,9 @@ def _execute(core, ag, iid, o, origin=None, manual=False, surface='Lark'):
                     why = f"{a.get('type')}（{type(e).__name__}: {str(e)[:120]}）"
                     failed.append(why)
                     notes.append(f"动作 {a.get('type')} 没执行：{type(e).__name__}: {str(e)[:120]}")
+            # 已经选了别的（或前提已满足）：之前挂着的自动继续和没满足的记录都作废
+            x.pop('auto_continue', None)
+            x.pop('precheck_miss', None)
             # 有动作没执行：让事项回到「轮到我」并标未读，界面/卡片上看得见；否则照常算我看过了
             x['unread'] = bool(failed)
             if failed and x['status'] in ('waiting', 'snoozed'):
@@ -898,13 +967,52 @@ def fill_missing_options(core, ag, failed, now=None):
     return ok
 
 
+def auto_continue_tick(core, ag):
+    """核对挂着「补好后自动继续」的事项：前提满足了就执行当初选的动作；等太久放回「轮到我」。
+    返回 [(事项编号, ok, 说明)]，只含这一轮执行或放回的。"""
+    done, due = [], []
+    with core.locked(timeout=600):
+        db = core.load()
+        changed = False
+        for x in db['items']:
+            ac = x.get('auto_continue')
+            if not ac:
+                continue
+            if x['status'] == 'done':
+                x.pop('auto_continue', None)
+                changed = True
+                continue
+            miss = ag.precheck_missing(ac.get('precheck'))
+            if not miss:
+                due.append((x['id'], ac))
+                x.pop('auto_continue', None)      # 先摘掉，免得下一轮重复执行
+                changed = True
+            elif _age_s(core, ac.get('since')) > AUTO_CONTINUE_MAX_S:
+                x.pop('auto_continue', None)
+                x['status'], x['unread'] = 'todo', True
+                x.setdefault('history', []).append({'at': core.ts(), 'by': 'bot', 'note':
+                    f"「{ac.get('label')}」等了 3 天前提还没满足（{'；'.join(miss)}），放回轮到我"})
+                done.append((x['id'], False, '等了 3 天前提还没满足，放回轮到我'))
+                changed = True
+        if changed:
+            core.save(db)
+    for iid, ac in due:
+        ok, res = execute(core, ag, iid, {'label': ac['label'], 'actions': ac['actions']},
+                          origin='前提已满足，自动继续', surface='自动继续')
+        done.append((iid, ok, res))
+    return done
+
+
 def options_watch():
     failed = {}
     while True:
         time.sleep(OPTIONS_POLL_S)
         try:
             core = load_core()
-            ok = fill_missing_options(core, core.load_agent(), failed)
+            ag = core.load_agent()
+            for iid, ok, res in auto_continue_tick(core, ag):
+                print(f"{time.strftime('%F %T')} {iid} 自动继续{'' if ok else '没成功'}：{str(res)[:160]}", flush=True)
+            ok = fill_missing_options(core, ag, failed)
             if ok:
                 print(f"{time.strftime('%F %T')} 补出选项 {ok} 项", flush=True)
         except Exception as e:  # noqa: BLE001

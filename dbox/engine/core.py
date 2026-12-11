@@ -1470,7 +1470,9 @@ def autopilot_full(limit=FULL_MAX, dry=False, quiet=False):
         if dry:
             print(f"[演练] {it['id']} B 会选 {k}：{o.get('label', '')}（{why}）")
             continue
-        ok, msg = lk.execute(sys.modules[__name__], ag, it['id'], {'label': o.get('label', ''), 'actions': o['actions']},
+        chosen = {'label': o.get('label', ''), 'actions': o['actions']}
+        chosen.update({k: o[k] for k in ('precheck', 'auto_continue') if o.get(k)})
+        ok, msg = lk.execute(sys.modules[__name__], ag, it['id'], chosen,
                              origin=f'全权托管替你选的：{why}', surface='全权托管 B')
         ag.auto_mark(it['id'], 'B|' + b, 'full-act' if ok else 'full-fail', o.get('label', ''),
                      (msg if ok else f'执行失败：{msg}')[:300], ts())

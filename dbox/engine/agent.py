@@ -217,6 +217,19 @@ SCHEMA = {
                             'required': ['type'],
                         },
                     },
+                    'precheck': {
+                        'type': 'object',
+                        'description': '只在选项的意思是「{ME} 已经在本机做完了某件事，接着派 agent」时填：派出前先在本机核对这件事是否真的做完；没做完就不派。只填能核对的',
+                        'properties': {
+                            'keychain': {'type': 'array', 'items': {'type': 'string'},
+                                         'description': '必须已存进钥匙串的变量名（secret 用的名字，不带 claude- 前缀）'},
+                            'paths': {'type': 'array', 'items': {'type': 'string'},
+                                      'description': '必须已存在的本机文件绝对路径'},
+                            'hint': {'type': 'string', 'description': '没做完时告诉 {ME} 怎么补，一句话，带要运行的命令'},
+                        },
+                    },
+                    'auto_continue': {'type': 'boolean',
+                                      'description': 'true=不等 {ME} 再点：先放进「等对方」，后台每 2 分钟核对 precheck，通过了自动执行本选项的动作。必须同时填 precheck'},
                 },
                 'required': ['label', 'actions'],
             },
@@ -255,6 +268,8 @@ SYSTEM = """你是 {ME}{ME_ROLE}的决策助手。你看到的是他「决策箱
    - 要通知、追问、定截止日期、拍板答复 → reply（can_reply=false 时改用 run，让 agent 去对应的群或私聊里发）
    - 只有本身就是「记录 / 改状态 / 暂缓 / 改截止日 / 关闭」的选项，才只用 note、status、next、snooze、due
    - 不要用 note 或 next 冒充已经做了或已经派出去了
+3b. 选项要等 {ME} 先在本机做完一件事（存密钥、放文件）才能派 agent 时，填 precheck 写明怎么核对，派出前会先在本机查，没做完就不派。
+   处理记录里最近两次 agent 都因为同一个前提没满足而停下时，不要再给「我已做完 X，派 agent」这种选项：能核对的给 auto_continue=true 的「做完 X 后自动继续」，核对不了的给等待或暂缓。
 4. 回复之后通常要把状态改成 waiting；已经办完的给 done 选项并附一句 note 说明依据。
 5. 「其他进行中事项」用来理解关联（同一件事常拆在几个事项里），需要时可以把回复发到关联事项的话题，但 label 里要写清发到哪里。
 6. next_step / ball / title_update 以「最新一条消息」为准：原来的「当前下一步」和标题可能已经过时，不要照抄。对方在老话题里提了新的具体请求时，标题要改成这个新请求。
@@ -801,6 +816,51 @@ def call_claude(prompt, procs=None, model=None, schema=None, system=None):
     return res, err
 
 
+_KEY_NAME = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+
+
+def clean_precheck(p):
+    """模型给的 precheck 只留能在本机安全核对的部分：钥匙串变量名、绝对路径。什么都不剩返回 None。"""
+    if not isinstance(p, dict):
+        return None
+    keys = []
+    for k in p.get('keychain') or []:
+        k = str(k).strip()
+        k = k[len('claude-'):] if k.startswith('claude-') else k
+        if _KEY_NAME.fullmatch(k) and k not in keys:
+            keys.append(k)
+    paths = []
+    for f in p.get('paths') or []:
+        f = os.path.expanduser(str(f).strip())
+        if os.path.isabs(f) and f not in paths:
+            paths.append(f)
+    if not keys and not paths:
+        return None
+    out = {'keychain': keys[:5], 'paths': paths[:5]}
+    hint = str(p.get('hint') or '').strip()[:200]
+    if hint:
+        out['hint'] = hint
+    return out
+
+
+def precheck_missing(p):
+    """按 precheck 在本机核对，返回还没做完的项（空列表=都齐了）。只看在不在，不读出密钥的值。"""
+    p = clean_precheck(p)
+    if not p:
+        return []
+    miss = []
+    for k in p['keychain']:
+        try:
+            rc = subprocess.run(['security', 'find-generic-password', '-s', 'claude-' + k],
+                                capture_output=True, timeout=10).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            rc = -1
+        if rc != 0:
+            miss.append(f'钥匙串里没有 claude-{k}')
+    miss += [f'没有文件 {f}' for f in p['paths'] if not os.path.exists(f)]
+    return miss
+
+
 def validate(res, can_reply, parse_until, reply_items=()):
     """按 schema 和业务规则过滤；不合规的动作丢掉，丢光的选项删掉。"""
     if not isinstance(res, dict) or not isinstance(res.get('options'), list):
@@ -850,7 +910,13 @@ def validate(res, can_reply, parse_until, reply_items=()):
                     act['files'] = fs
             acts.append(act)
         if acts:
-            clean.append({'label': str(o['label']).strip()[:80], 'why': str(o.get('why') or '').strip()[:140], 'actions': acts})
+            opt = {'label': str(o['label']).strip()[:80], 'why': str(o.get('why') or '').strip()[:140], 'actions': acts}
+            pc = clean_precheck(o.get('precheck'))
+            if pc:
+                opt['precheck'] = pc
+                if o.get('auto_continue') is True:
+                    opt['auto_continue'] = True
+            clean.append(opt)
     if not clean:
         return None
     ball = res.get('ball') if res.get('ball') in ('kan', 'other', 'none') else None

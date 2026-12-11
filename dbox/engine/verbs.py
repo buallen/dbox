@@ -95,7 +95,9 @@ def execute(lk, core, ag, p):
             if not until:
                 return {'ok': False, 'message': f"没认出「{a.get('text')}」，没有暂缓。可以写 3d / 2h / 明天 10:00 / 周五 / 12-05 / 2026-12-05 10:00"}
             a['text'] = until
-    ok, msg = lk.execute(core, ag, p['item_id'], {'label': label, 'actions': acts},
+    chosen = {'label': label, 'actions': acts}
+    chosen.update({k: o[k] for k in ('precheck', 'auto_continue') if o.get(k)})
+    ok, msg = lk.execute(core, ag, p['item_id'], chosen,
                          origin=p.get('origin'), surface=SURFACE)
     if not ok and str(msg).startswith('EXTERNAL:'):
         return {'ok': False, 'message': '机器人发不进这个群、网页版也没发出（' + msg[9:120]
