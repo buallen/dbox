@@ -62,7 +62,11 @@ DEFAULTS: dict[str, Any] = {
     # when the Lark API can't (external chats, attachments): JSON on stdin
     # {chat, text, files, thread_probe, mentions}, last stdout line {"ok", "info"}.
     # Empty = no such channel; those replies fail with a reason instead.
-    "send": {"web_plugin": ""},
+    # `review`: anything an agent run would post (chat messages, issue/PR
+    # comments, ticket edits) is held until I approve it, then sent exactly as
+    # written; full auto-handling never sends a reply on its own either.
+    # `no_new_topics`: chat ids where nobody may start a new topic.
+    "send": {"web_plugin": "", "review": True, "no_new_topics": []},
     # Who the agent may answer without asking first (dbox/policy.py:
     # contact_whitelisted). Entries are matched against a reply action's `to`
     # or, when it has none, against every name in the item's `who` field.

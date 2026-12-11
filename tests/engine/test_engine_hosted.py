@@ -34,11 +34,12 @@ def item(last_by_me=False, **kw):
 
 REPLY = {'label': '回甲：24 号可以', 'actions': [{'type': 'reply', 'text': '24 号可以'}, {'type': 'status', 'to': 'waiting'}]}
 TGT = {'mid': 'om_1', 'label': '话题'}
+NO_REVIEW = {'web_plugin': '', 'review': False, 'no_new_topics': []}   # these cases are about the policy, not send review
 
 
 @pytest.fixture
 def aggressive(reconfigure):
-    reconfigure(policy='aggressive')
+    reconfigure(policy='aggressive', send=NO_REVIEW)
 
 
 def guard(it, o, external=False):
@@ -72,9 +73,9 @@ def test_non_reply_options_pass_even_if_i_spoke_last(aggressive):
 
 
 def test_balanced_policy_holds_a_reply_to_someone_not_whitelisted(reconfigure):
-    reconfigure(policy='balanced')
+    reconfigure(policy='balanced', send=NO_REVIEW)
     assert '自治策略' in guard(item(), REPLY)
-    reconfigure(policy='balanced', contacts={'whitelist': ['甲']})
+    reconfigure(policy='balanced', contacts={'whitelist': ['甲']}, send=NO_REVIEW)
     assert guard(item(), REPLY) is None
 
 

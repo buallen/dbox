@@ -29,10 +29,14 @@ def _confidence_of(raw: dict[str, Any]) -> float:
     return min(1.0, max(0.0, value))
 
 
+def _is_post(raw: dict[str, Any]) -> bool:
+    return any(isinstance(a, dict) and a.get("type") in ("post", "post_drop") for a in raw.get("actions") or [])
+
+
 def normalize(raw_options: list[dict[str, Any]] | None, *, width: int = TITLE_DISPLAY_COLUMNS) -> list[dict[str, Any]]:
     """Returns `[{"title", "detail", "why", "confidence", "recommended", "actions"}]`.
 
-    At most `MAX_OPTIONS` entries; the first is always `recommended=True`
+    At most `MAX_OPTIONS` entries besides held-post options (all kept); the first is always `recommended=True`
     and no other entry is. `title` is clipped to `width` display columns;
     when that actually truncates, the untruncated text is kept in `detail`
     so a caller with more room (e.g. a Lark card body) can still show it.
@@ -48,8 +52,12 @@ def normalize(raw_options: list[dict[str, Any]] | None, *, width: int = TITLE_DI
             "actions": [],
         }]
 
+    # held posts awaiting review (and the "send none of them" option) are never cut by MAX_OPTIONS:
+    # dropping them would hide a post that is waiting for a decision (12-11: 26 held on one item, 3 shown)
+    posts = [o for o in candidates if _is_post(o)]
+    rest = [o for o in candidates if not _is_post(o)]
     out: list[dict[str, Any]] = []
-    for i, raw in enumerate(candidates[:MAX_OPTIONS]):
+    for i, raw in enumerate(posts + rest[:MAX_OPTIONS]):
         full_title = _title_of(raw)
         title = truncate(full_title, width)
         out.append({

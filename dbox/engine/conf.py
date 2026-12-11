@@ -106,7 +106,10 @@ class Settings:
             if k.strip() and v.strip():
                 self.name_aliases[k.strip().lower()] = v.strip().lower()
         self.run_cwd = os.path.expanduser(str(agent.get('run_cwd') or '')) or os.path.join(self.box, 'work')
-        self.web_plugin = str((self.cfg.get('send') or {}).get('web_plugin') or '')
+        snd = self.cfg.get('send') or {}
+        self.web_plugin = str(snd.get('web_plugin') or '')
+        self.send_review = snd.get('review', True) is not False
+        self.no_new_topics = [str(x) for x in snd.get('no_new_topics') or [] if str(x).strip()]
         self.path_extra = [os.path.expanduser(str(p)) for p in (self.cfg.get('engine') or {}).get('path') or []]
         self.no_agent = False          # set by --dry-run: never start a model call
         self.no_save = False           # set by --dry-run: never write items.json

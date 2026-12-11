@@ -424,6 +424,8 @@ SMOKE: dict[str, tuple[list[str], tuple[int, ...]] | None] = {
     "autopilot": (["autopilot", "--once", "--dry-run"], (0,)),
     "push": (["push", "--dry-run"], (0,)),
     "cost": (["cost"], (0,)),
+    # #999 doesn't exist: one readable line and exit 1, not a traceback.
+    "held": (["held", "999"], (1,)),
     "engine": (["engine", "nope"], (2,)),
     "ls": (["ls"], (0,)),
     "show": (["show", "D01"], (0,)),

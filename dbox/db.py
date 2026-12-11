@@ -166,6 +166,30 @@ def _stored_options(options_json) -> list[dict]:
     return options_mod.normalize([o for o in stored if isinstance(o, dict)])
 
 
+def _live_posts(conn: sqlite3.Connection, options: list[dict]) -> list[dict]:
+    """A held post's option shows the post as it is now in `held_posts` (its text, who it goes to, whether it
+    was already sent), not the copy stored when the options were generated: a later fix to how a post is read,
+    or the post being sent from Lark meanwhile, must show on a screen that reloads the same option set."""
+    ids = [a.get("id") for o in options for a in o.get("actions") or []
+           if isinstance(a, dict) and a.get("type") == "post" and isinstance(a.get("id"), int)]
+    if not ids:
+        return options
+    try:
+        cur = conn.execute(f"SELECT * FROM held_posts WHERE id IN ({','.join('?' * len(ids))})", ids)
+        cols = [d[0] for d in cur.description]
+        rows = {r["id"]: r for r in (dict(zip(cols, tuple(x))) for x in cur.fetchall())}
+    except sqlite3.Error:        # no held_posts table yet (nothing was ever held): keep the stored text
+        return options
+    from .engine.postgate import review_text
+
+    out = []
+    for o in options:
+        acts = [dict(a, text=review_text(rows[a["id"]])) if isinstance(a, dict) and a.get("type") == "post"
+                and a.get("id") in rows else a for a in o.get("actions") or []]
+        out.append(dict(o, actions=acts))
+    return out
+
+
 def latest_generation(conn: sqlite3.Connection, item_id: str, *, kind: str = SUGGEST_KIND) -> dict | None:
     """The item's most recent option set — `{"gid", "summary", "situation",
     "options", "created_at"}` — or `None` when there is none with options.
@@ -177,7 +201,7 @@ def latest_generation(conn: sqlite3.Connection, item_id: str, *, kind: str = SUG
         "WHERE item_id=? AND kind=? AND IFNULL(consumed, 0)=0 ORDER BY id DESC LIMIT 1", (item_id, kind)).fetchone()
     if row is None:
         return None
-    options = _stored_options(row["options_json"])
+    options = _live_posts(conn, _stored_options(row["options_json"]))
     if not options:
         return None
     return {"gid": int(row["id"]), "summary": row["summary"] or "", "situation": row["situation"] or "",

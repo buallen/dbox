@@ -102,6 +102,11 @@ def build_parser() -> argparse.ArgumentParser:
     push_now.add_argument("--dry-run", action="store_true", help=i18n.t("opt.lark.push.dry_run.help"))
 
     sub.add_parser("cost", help=i18n.tr("agent 累计调用次数和花费", "agent call counts and spend"))
+    held_parser = sub.add_parser("held", help=i18n.tr(
+        "看待审外发的全文：dbox held <编号>；不带编号列出某项的：dbox held --item <ID>",
+        "show a held post in full: dbox held <id>; list an item's: dbox held --item <ID>"))
+    held_parser.add_argument("id", nargs="?", default=None)
+    held_parser.add_argument("--item", default=None)
     engine_parser = sub.add_parser("engine", help=i18n.tr(
         "（内部）界面调用的引擎动作：stdin JSON → stdout JSON", "(internal) engine verb for the UI: JSON in, JSON out"))
     engine_parser.add_argument("verb")
@@ -368,6 +373,32 @@ def _core(args: argparse.Namespace, argv: list[str]) -> int:
     except SystemExit as exc:
         return _exit_code(exc)
     return 0
+
+
+def cmd_held(args: argparse.Namespace) -> int:
+    """Prints a held post uncut (who it goes to, the whole text, the whole command), for reading it outside the
+    review screen; with --item, lists that item's posts still waiting for review."""
+    _engine_setup(args)
+    from .engine import postgate
+
+    if args.id:
+        try:
+            pid = int(str(args.id).lstrip("#"))
+        except ValueError:
+            print(i18n.tr(f"编号要是数字：{args.id}", f"the id must be a number: {args.id}"), file=sys.stderr)
+            return 2
+        text = postgate.show(pid)
+        if text is None:
+            print(i18n.tr(f"没有待审外发 #{pid}", f"no held post #{pid}"), file=sys.stderr)
+            return 1
+        print(text)
+        return 0
+    if args.item:
+        for r in postgate.held_for(args.item):
+            print(f"#{r['id']} {r['run']} → {r['target_name'] or r['target']}")
+        return 0
+    print(i18n.tr("用法：dbox held <编号> 或 dbox held --item <ID>", "usage: dbox held <id> or dbox held --item <ID>"), file=sys.stderr)
+    return 2
 
 
 def cmd_refresh(args: argparse.Namespace) -> int:
@@ -736,6 +767,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_push(args)
     if args.command == "engine":
         return cmd_engine(args)
+    if args.command == "held":
+        return cmd_held(args)
     if args.command in {name for name, _zh, _en in _ITEM_COMMANDS}:
         return _core(args, [args.command, *args.rest])
     if args.command == "lark":

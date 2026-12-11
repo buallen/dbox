@@ -252,3 +252,70 @@ def test_precheck_is_shown_before_the_actions():
     assert "claude-K1" in lines[0] and "/tmp/f" in lines[0] and "不派" in lines[1]
     assert "自动继续" in app_mod._precheck_lines(dict(opt, auto_continue=True))[1]
     assert app_mod._precheck_lines({"label": "x", "actions": []}) == []
+
+
+def test_a_held_post_is_shown_in_full():
+    body = "发到：私聊 甲\n第一段，说明合并的经过。\n第二段，" + "很长的说明" * 30 + "\n命令：lark-cli im +messages-send"
+    rows = [t for t, _ in app_mod._action_rows([{"type": "post", "id": 8, "text": body}], 60, 8, 0)]
+    joined = "".join(r.strip() for r in rows)
+    assert "审后按原命令发出" in rows[0] and "dbox held 8" in rows[1] and "发到：私聊 甲" in rows[2]
+    assert "很长的说明" * 30 in joined and "命令：lark-cli" in joined and not any("…" in r for r in rows)
+
+
+def test_only_screen_code_marks_the_screen_outdated():
+    from pathlib import Path
+    root = Path(app_mod.__file__).resolve().parent
+    newest_tui = max(p.stat().st_mtime for p in root.rglob("*.py"))
+    assert app_mod._code_mtime() == newest_tui            # engine edits (dbox/engine) don't count
+
+
+def test_a_held_post_taller_than_the_panel_can_be_scrolled_to_its_end():
+    body = "发到：私聊 甲\n正文：\n" + "\n".join(f"第 {k} 行" for k in range(60)) + "\n最后一行\n命令（审过后原样执行）：lark-cli"
+    generated = options_mod.normalize([{"label": "审过后发出 #8：私聊 甲", "actions": [{"type": "post", "id": 8, "text": body}]}])
+    win = _RecordingWin(height=20, width=60)
+    app_mod.draw_decision(win, _vm(options=generated), 0, 0.0)
+    assert "最后一行" not in win.text() and "PgDn" in win.text()
+    win = _RecordingWin(height=20, width=60)
+    off = app_mod.draw_decision(win, _vm(options=generated), 0, 0.0, offset=10_000)
+    assert off > 0 and "最后一行" in win.text() and "命令（审过后原样执行）" in win.text()
+
+
+def test_moving_to_an_option_below_the_fold_brings_it_on_screen():
+    raw = [{"label": f"审过后发出 #{k}：私聊 乙{k}", "actions": [{"type": "post", "id": k, "text": "发到：私聊\n正文：\n" + "一行\n" * 8}]}
+           for k in range(12)]
+    win = _RecordingWin(height=20, width=60)
+    off = app_mod.draw_decision(win, _vm(options=options_mod.normalize(raw)), 10, 0.0, offset=-1)   # -1: follow the selection
+    assert off > 0 and "● 11  审过后发出 #10" in win.text()
+
+
+def test_a_held_post_keeps_its_indentation_and_entities():
+    body = "发到：私聊 甲\n正文：\n  - 缩进的一条 &amp; 原样\n\n下一段"
+    rows = [t for t, _ in app_mod._action_rows([{"type": "post", "id": 8, "text": body}], 60, 8, 0)]
+    assert any(r.endswith("  - 缩进的一条 &amp; 原样") for r in rows)
+    assert any("dbox held 8" in r for r in rows)            # where to read it all outside the screen
+    i_indent = next(k for k, r in enumerate(rows) if "缩进" in r)
+    i_next = next(k for k, r in enumerate(rows) if r.endswith("下一段"))
+    assert i_next - i_indent == 2                            # the empty line between paragraphs stays
+
+
+def test_a_cut_panel_says_how_many_rows_are_left_and_how_to_see_them():
+    body = "发到：私聊 甲\n正文：\n" + "\n".join(f"第 {k} 行" for k in range(60)) + "\n最后一行"
+    generated = options_mod.normalize([{"label": "审过后发出 #8：私聊 甲", "actions": [{"type": "post", "id": 8, "text": body}]}])
+    win = _RecordingWin(height=20, width=60)
+    app_mod.draw_decision(win, _vm(options=generated), 0, 0.0)
+    last = win.drawn[-1]
+    assert "还有" in last and "行没显示" in last and "PgDn" in last
+    win = _RecordingWin(height=20, width=60)
+    app_mod.draw_decision(win, _vm(options=generated), 0, 0.0, offset=10)
+    assert "上面 10 行" in win.drawn[-1]
+
+
+def test_scrolling_the_context_below_the_options_reaches_its_last_row():
+    hist = [{"at": f"2026-12-01 {9 + k // 60:02d}:{k % 60:02d}", "by": "agent", "note": f"记录 {k}"} for k in range(80)]
+    generated = options_mod.normalize([{"label": "短选项", "actions": []}])
+    win = _RecordingWin(height=20, width=60)
+    app_mod.draw_decision(win, _vm(options=generated, history=hist), 0, 0.0)
+    assert "还有" in win.drawn[-1]
+    win = _RecordingWin(height=20, width=60)
+    app_mod.draw_decision(win, _vm(options=generated, history=hist), 0, 0.0, offset=10_000)
+    assert "到底了" in win.drawn[-1]

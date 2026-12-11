@@ -3,11 +3,12 @@
 
 两种用法：
   1) dbox 进程内（以我的身份回复）：check() → reserve() → settle()
-  2) agent 执行时的 Claude Code hook（PreToolUse / PostToolUse，Bash）：
+  2) agent 执行时的 Claude Code hook（先过 postgate：对外发出的命令一律暂存给我审，不在这里发）（PreToolUse / PostToolUse，Bash）：
        python -m dbox.engine.sendguard hook pre|post   stdin=hook JSON；拦下时 exit 2，理由写 stderr 反馈给 agent
      执行进程带 DBOX_RUN_ID / DBOX_ITEM / DBOX_DATA_DIR 环境变量；不在执行里（没有 DBOX_RUN_ID）不管。
 """
 import hashlib
+import io
 import json
 import os
 import re
@@ -23,6 +24,8 @@ RECENT_S = 2 * 3600              # 同一对象：2 小时内别的执行发过 
 PENDING_S = 600                  # 发送中（还没确认成功）的预占，10 分钟后作废
 CONFIRM_S = 600                  # 我在界面/卡片里被「最近发过」拦下后，10 分钟内再选同一条就算确认
 AGAIN = 'DBOX_SEND_AGAIN=1'
+# 闸本身出错时用来判断「像不像外发」的粗略特征（engine/postgate.py 细分）
+OUTWARD_HINT = re.compile(r'lark-cli|dbox_web|\bgh\s+(pr|issue|api|release)\b|atlassian\.net|api\.github\.com|open\.(larksuite\.com|feishu\.cn)|ps-jira|mcp__', re.I)
 
 
 def _conn():
@@ -217,11 +220,24 @@ def _hook(stage):
     except ValueError:
         return 0
     run, item = os.environ.get('DBOX_RUN_ID'), os.environ.get('DBOX_ITEM')
+    if run and stage == 'pre' and str(ev.get('tool_name') or '').startswith('mcp__'):
+        from . import postgate          # MCP 工具对外写入（Lark/Jira/GitHub/网页点按）一律拒，改用可暂存的命令
+        msg = postgate.gate_tool(ev['tool_name'], ev.get('tool_input') or {}, item, run)
+        if msg:
+            print(msg, file=sys.stderr)
+            return 2
+        return 0
     if not run or ev.get('tool_name') != 'Bash':
         return 0
     cmd = (ev.get('tool_input') or {}).get('command') or ''
     tuid = ev.get('tool_use_id') or ''
     if stage == 'pre':
+        # 外发先审（engine/postgate.py）：对外发出的命令不执行，原样暂存给我审；脚本里外发、禁开话题的群直接拒
+        from . import postgate
+        msg = postgate.gate(cmd, item, run, ev.get('cwd') or os.getcwd())
+        if msg:
+            print(msg, file=sys.stderr)
+            return 2
         sends = parse_sends(cmd)
         if not sends:
             return 0
@@ -251,7 +267,8 @@ def hook_settings():
     py, box, root = shlex.quote(sys.executable), shlex.quote(S.box), shlex.quote(S.pkg_root)
     cmd = f'DBOX_DATA_DIR={box} PYTHONPATH={root} {py} -m dbox.engine.sendguard hook'
     return {'hooks': {
-        'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': cmd + ' pre'}]}],
+        'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': cmd + ' pre'}]},
+                       {'matcher': 'mcp__.*', 'hooks': [{'type': 'command', 'command': cmd + ' pre'}]}],
         'PostToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': cmd + ' post'}]}],
     }}
 
@@ -259,7 +276,21 @@ def hook_settings():
 def main(argv=None):
     a = sys.argv[1:] if argv is None else argv
     if a[:1] == ['hook']:
-        return _hook(a[1] if len(a) > 1 else 'pre')
+        stage = a[1] if len(a) > 1 else 'pre'
+        if stage != 'pre':
+            return _hook(stage)
+        # 闸出错时不能放行：hook 非 2 的退出码 Claude Code 当成「没拦」，外发会直接发出去。
+        # 先把 stdin 读下来，出异常时看命令像不像外发，像就拦（fail closed）。
+        raw = sys.stdin.read()
+        sys.stdin = io.StringIO(raw)
+        try:
+            return _hook(stage)
+        except Exception as e:  # noqa: BLE001
+            if os.environ.get('DBOX_RUN_ID') and OUTWARD_HINT.search(raw):
+                print(f'决策箱外发审阅闸出错（{type(e).__name__}: {e}），这条看起来是对外发出的命令，按规则不执行。'
+                      '改用一条直接的 lark-cli / gh / curl 命令重试；仍出错就写进报告。', file=sys.stderr)
+                return 2
+            return 0
     print(__doc__)
     return 0
 

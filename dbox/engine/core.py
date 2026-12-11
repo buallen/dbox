@@ -1390,8 +1390,12 @@ def full_guard(it, o, external=lambda tgt: False):
     """选项落地前的硬规则（不靠模型自觉）。返回留给我的原因，或 None 表示可以执行。"""
     acts = o.get('actions') or []
     for a in acts:
+        if a.get('type') in ('post', 'post_drop'):
+            return 'agent 暂存的外发要你本人看过再发'
         if a.get('type') not in ('reply', 'status', 'snooze', 'note', 'next', 'priority', 'due', 'run'):
             return f"含不认识的动作 {a.get('type')}"
+        if a.get('type') == 'reply' and S.send_review:
+            return '对外发消息要你先看过（[send] review）'
         if a.get('type') == 'reply':
             if a.get('item') and a['item'] != it['id']:
                 return f"要回复到别的事项（{a['item']}）的话题"

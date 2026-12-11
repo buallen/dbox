@@ -592,6 +592,21 @@ def _wrap(text: str, width: int, max_lines: int = 12) -> list[str]:
     return out
 
 
+def _wrap_raw(line: str, width: int) -> list[str]:
+    """Fold one line of a held post to `width` display columns exactly as it will be sent: no HTML unescaping, no
+    stripping of indentation, no line limit; an empty line stays an empty row so paragraphs stay apart."""
+    width = max(width, 4)
+    remaining = line.replace("\r", "").replace("\t", "    ").rstrip()
+    if not remaining:
+        return [""]
+    out: list[str] = []
+    while remaining:
+        chunk = layout.truncate(remaining, width, ellipsis="") or remaining[:1]
+        out.append(chunk)
+        remaining = remaining[len(chunk):]
+    return out
+
+
 # ---- 把一大段文字拆成条目（12-02 反馈：右栏不要大块文字，分行分条更有条理） ----
 
 _TABLE_RULE = re.compile(r"\|?(?:\s*:?-{3,}:?\s*\|)+")
@@ -642,7 +657,7 @@ def _bullets(text: str, width: int, *, indent: int = 0, max_items: int = 6, max_
     return rows
 
 
-_ACTION_HEADS = {"reply": tr("回复", "reply"), "run": tr("派 agent", "run agent"), "note": tr("记一笔", "note"), "next": tr("下一步改为", "set next step to")}
+_ACTION_HEADS = {"post": tr("审后按原命令发出", "send as held, after review"), "post_drop": tr("放弃待审外发", "drop held posts"), "reply": tr("回复", "reply"), "run": tr("派 agent", "run agent"), "note": tr("记一笔", "note"), "next": tr("下一步改为", "set next step to")}
 _ACTION_INLINE = {"status": tr("状态改为", "set status to"), "snooze": tr("暂缓至", "snooze until"), "priority": tr("优先级改为", "set priority to"), "due": tr("截止日改为", "set due date to")}
 
 
@@ -660,6 +675,14 @@ def _action_rows(actions: Any, width: int, indent: int, attr: int) -> list[tuple
             rows.append((layout.truncate(f"{pad}{theme.glyph('cursor')} {head} {text}".rstrip(), width), attr))
             continue
         rows.append((f"{pad}{theme.glyph('cursor')} {_ACTION_HEADS[atype]}", attr | curses.A_BOLD))
+        if atype == "post":     # 待审外发：发送对象、正文、命令逐行全给，审的就是会发出去的
+            if isinstance(action.get("id"), int):
+                rows.append((pad + "  " + tr(f"（长了就 PgDn / 触摸板往下翻；终端看全文：dbox held {action['id']}）",
+                                             f"(PgDn or scroll if long; full text in a terminal: dbox held {action['id']})"),
+                             theme.THEME.attr(dim=True)))
+            for line in text.splitlines():
+                rows.extend((pad + "  " + seg, attr) for seg in _wrap_raw(line, width - indent - 2))
+            continue
         rows.extend(_bullets(text, width, indent=indent + 2, max_items=8, max_lines=2, attr=attr))
     return rows
 
@@ -1217,8 +1240,11 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
         for k, line in enumerate(_wrap(tr(f"✗ {at[5:]} 上次执行没成功：{why}", f"✗ {at[5:]} last run of an option failed: {why}"), iw - 2, 3)):
             rows.append((f"│ {line}" if k == 0 else f"│   {line}", theme.THEME.attr("error", bold=k == 0)))
         rows.append(bar)
+    sel_row = 0
     for i, opt in enumerate(options):
         chosen = i == sel
+        if chosen:
+            sel_row = len(rows)
         dot = "●" if chosen else "○"
         title_attr = (curses.A_REVERSE | curses.A_BOLD) if chosen else 0
         for j, line in enumerate(_wrap(_opt_text(opt), iw - 8, 3)):
@@ -1250,14 +1276,39 @@ def draw_decision(win, vm: RowVM, sel: int = 0, now: float | None = None, *, gen
         if not skip:
             ctx_rows.append((text, attr))
     tail = _timeline(ctx_rows) if ctx_rows else []
+    if len(head) >= ih > 1:
+        # 选项区本身比窗口高（例如一条很长的待审外发）：整栏一起滚，正文后半截和命令也要翻得到（12-11）
+        rows_all = head + tail
+        if offset < 0:          # 刚换了选项：从选中项（往上留一行）开始显示
+            offset = max(0, sel_row - 1)
+        offset = max(0, min(offset, len(rows_all) - (ih - 1)))
+        shown = rows_all[offset:offset + ih - 1]
+        end = offset + len(shown)
+        more = _more_line(offset, len(rows_all) - end, end, len(rows_all))
+        for row_i, (text, attr) in enumerate(shown + [(more, dim)]):
+            widgets.addstr(win, iy + row_i, ix, layout.truncate(text, iw), attr)
+        return offset
     room = max(ih - len(head), 0)
-    offset = max(0, min(offset, max(len(tail) - room, 0)))
-    shown = head + tail[offset:offset + room]
-    if len(tail) > room and room > 1:
-        shown = shown[:ih - 1] + [(tr(f"  … ↓ 或触摸板往下看（{offset + room}/{len(tail)}）", f"  … ↓ or scroll for more ({offset + room}/{len(tail)})"), dim)]
+    overflow = len(tail) > room >= 1
+    visible = room - 1 if overflow else room        # the last row then says how much is left and how to get there
+    offset = max(0, min(max(offset, 0), max(len(tail) - visible, 0)))
+    shown = head + tail[offset:offset + visible]
+    if overflow:
+        end = offset + visible
+        shown = shown + [(_more_line(offset, len(tail) - end, end, len(tail)), dim)]
     for row_i, (text, attr) in enumerate(shown[:ih]):
         widgets.addstr(win, iy + row_i, ix, layout.truncate(text, iw), attr)
     return offset
+
+
+def _more_line(above: int, below: int, end: int, total: int) -> str:
+    """The last row of a panel that doesn't fit: how many rows are still hidden below (and above) and how to get
+    to them — never cut silently."""
+    if below > 0:
+        up = tr(f"上面 {above} 行 · ", f"{above} rows above · ") if above else ""
+        return tr(f"  ↓ {up}还有 {below} 行没显示：PgDn 或触摸板往下翻（{end}/{total}）",
+                  f"  ↓ {up}{below} more rows below: PgDn or scroll ({end}/{total})")
+    return tr(f"  （到底了 {end}/{total}，PgUp 往回）", f"  (end {end}/{total}, PgUp to go back)")
 
 
 def _execution_summary(run: Run | None) -> str:
@@ -1363,6 +1414,10 @@ class App:
         self.filter_text = ""
         self.message = ""
         self.running = True
+        # 界面自己的代码（dbox/tui）更新后，这个界面仍是旧版：提示重开（12-11）
+        self._code_at = _code_mtime()
+        self._code_checked = time.monotonic()
+        self.code_stale = False
         self.rows: list[RowVM] = []
         self.stats = HeaderStats()
         self.ticker = ""
@@ -1387,6 +1442,7 @@ class App:
         self.focus = "list"          # h/l：j/k 移动列表，还是滚动右边详情
         self.detail_off = 0
         self.decision_off = 0
+        self.decision_follow = False    # 刚换了选项：选项区比窗口高时让选中项出现在屏幕上
         self.expanded = False
         self._dirty = False
         # Results of finished background calls, oldest first. A list, not one
@@ -1473,8 +1529,16 @@ class App:
         """Reload when a background refresh, an agent run, the Lark bot or a
         second terminal changed the data. Called by `run()` on idle ticks."""
         self._reap_dead_runs()
+        stale_now = False
+        if time.monotonic() - self._code_checked > CODE_CHECK_S:
+            self._code_checked = time.monotonic()
+            if not self.code_stale and _code_mtime() > self._code_at:
+                self.code_stale = stale_now = True
+        if self.code_stale and not self.message:
+            self.message = _stale_code_msg()
+            stale_now = True
         if self._data_signature() == self._signature:
-            return False
+            return stale_now
         try:
             self.reload()
         except sqlite3.OperationalError as e:
@@ -1530,7 +1594,7 @@ class App:
                               options=pending["options"] if pending else None,
                               origin=pending["text"] if pending else "",
                               busy=self.busy.get(cur.item.id, ""),
-                              offset=self.decision_off) or 0
+                              offset=-1 if self.decision_follow else self.decision_off) or 0
             else:
                 self.detail_off = draw_detail(right_win, cur, self.conn, now, self.store.data_dir,
                                               offset=self.detail_off, expanded=self.expanded,
@@ -1576,6 +1640,7 @@ class App:
             self.mode = "decision"
             self.decision_sel = 0
             self.decision_off = 0
+            self.decision_follow = False
             if cur.run is not None and not cur.run.seen and cur.run.report_json and self.conn is not None:
                 self.conn.execute("UPDATE runs SET seen=1 WHERE id=?", (cur.run.id,))
                 self.conn.commit()
@@ -1634,6 +1699,8 @@ class App:
         text = self.interpreted[cur.item.id].get("text") or ""
         self._cancel_interpret(cur.item.id)
         self.decision_sel = 0
+        self.decision_off = 0
+        self.decision_follow = False
         self.message = tr(f"已丢掉「{text[:20]}」，回到 agent 出的选项", f"Dropped “{text[:20]}”; back to the agent's options")
         self.reload()
 
@@ -1685,6 +1752,8 @@ class App:
             [{"label": tr(f"回复：{text}", f"Reply: {text}"), "actions": [{"type": "reply", "text": text}]}])}
         self.mode = "decision"
         self.decision_sel = 0
+        self.decision_off = 0
+        self.decision_follow = False
         self.message = tr(f"{cur.item.id} 回复已备好：看右边，回车发出，c 丢掉", f"{cur.item.id} reply is ready: check the right pane, Enter sends, c drops it")
 
     def set_next(self, text: str = "") -> None:
@@ -1788,9 +1857,11 @@ class App:
 
     def decision_page_down(self) -> None:
         self.decision_off += 10
+        self.decision_follow = False
 
     def decision_page_up(self) -> None:
         self.decision_off = max(self.decision_off - 10, 0)
+        self.decision_follow = False
 
     # -- engine calls (dbox/engine), always off the UI thread --
 
@@ -1906,15 +1977,17 @@ class App:
         if 0 <= index < len(self.current_options(cur)):
             self.mode = "decision"
             self.decision_sel = index
+            self.decision_follow = True
 
     def decision_up(self) -> None:
         """↑/k：内容已往下滚过就先滚回去，回到顶部后再往上换选项。"""
         if self._leave_busy_panel(down=False):
             return
-        if self.decision_off > 0:
+        if self.decision_off > 0 and not self.decision_follow:
             self.decision_off = max(self.decision_off - DECISION_STEP, 0)
             return
         self.decision_sel = max(self.decision_sel - 1, 0)
+        self.decision_follow = True
 
     def decision_down(self) -> None:
         """↓/j：在选项间往下换；已经是最后一个选项，就继续往下滚看报告和消息（12-02 反馈
@@ -1927,8 +2000,10 @@ class App:
         last = max(len(self.current_options(cur)) - 1, 0)
         if self.decision_sel < last:
             self.decision_sel += 1
+            self.decision_follow = True
         else:
             self.decision_off += DECISION_STEP
+            self.decision_follow = False
 
     # -- 托管模式：b 只整理（记笔记、改状态、暂缓、派只读核实）；B 在此之上替你拍板并执行 --
 
@@ -1997,6 +2072,7 @@ class App:
         step = 3
         if self.mode == "decision" and (on_right or self._right_x is None):
             self.decision_off = max(self.decision_off + (step if down else -step), 0)
+            self.decision_follow = False
         elif self.mode == "report":
             self.report_scroll = max(self.report_scroll + (step if down else -step), 0)
         elif on_right:
@@ -2055,6 +2131,8 @@ class App:
         if self._in_background(item_id, tr("正在生成选项…", "Generating options…"), work):
             self.mode = "list"
             self.decision_sel = 0
+            self.decision_off = 0
+            self.decision_follow = False
             self.message = tr(f"{item_id} 正在生成选项，先处理别的，好了会提示", f"{item_id} is generating options; carry on, you'll be told when it's ready")
 
     def poll_background(self) -> bool:
@@ -2380,6 +2458,24 @@ def mouse_capture(cfg: dict[str, Any] | None) -> bool:
     can be selected and copied; `ui.mouse = "wheel"` grabs the wheel instead."""
     value = ((cfg or {}).get("ui") or {}).get("mouse")
     return str(value).strip().lower() in ("wheel", "true", "1", "on")
+
+
+CODE_CHECK_S = 30
+
+
+def _stale_code_msg() -> str:
+    return tr("dbox 界面已更新：按 q 退出后重新打开才会生效",
+              "dbox was updated: quit with q and reopen it to pick up the changes")
+
+
+def _code_mtime() -> float:
+    """Newest modification time of this screen's own code (dbox/tui). Engine code is loaded fresh by every engine
+    call and the run hook, so a change there needs no restart and must not mark the screen as outdated."""
+    root = Path(__file__).resolve().parent
+    try:
+        return max((p.stat().st_mtime for p in root.rglob("*.py")), default=0.0)
+    except OSError:
+        return 0.0
 
 
 def run(stdscr, store: Store, conn, cfg: dict[str, Any] | None = None) -> None:

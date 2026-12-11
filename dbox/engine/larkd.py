@@ -170,6 +170,14 @@ def md_safe(s, n=600):
     return s if len(s) <= n else s[:n] + '…'
 
 
+def post_md(a, n, md=True):
+    """A held post's review text for a card: never silently cut — past `n` characters it ends with a line saying
+    the text was cut and that the dbox review page (or `dbox held <id>`) has all of it."""
+    from .postgate import clip
+    text = clip(a.get('text') or '', n, a.get('id'))
+    return text.replace('<', '＜').replace('>', '＞') if md else text
+
+
 def _block(md, bg='grey'):
     return {'tag': 'column_set', 'background_style': bg, 'columns': [
         {'tag': 'column', 'width': 'weighted', 'weight': 1, 'padding': '8px 12px 8px 12px',
@@ -221,6 +229,9 @@ def decision_card(core, it, gen):
         lines.append(f"**{k}. {md_safe(o['label'], 80)}**")
         if o.get('why'):
             lines.append(f"<font color='grey'>{md_safe(o['why'], 160)}</font>")
+        for a in o.get('actions') or []:
+            if a.get('type') == 'post':     # 待审外发：卡片有长度上限，超过就明说截断、去 dbox 审阅页看全文
+                lines.append(post_md(a, 2000))
     lines.append("**0. 关闭此项**")
     lines.append("<font color='grey'>这件事不用再管了，直接关闭（不发任何消息，可在终端里恢复）</font>")
     els = [_intro(it, gen), _block('**现在卡在哪**\n' + md_safe(gen.get('situation') or it.get('next'), 500), 'default')]
@@ -545,6 +556,8 @@ def _apply_action(core, x, a, iid, notes):
             notes.append(f'暂缓到 {until}')
         else:
             notes.append(f"想暂缓到「{a['text']}」但时间没认出来，没有暂缓")
+    elif t in ('post', 'post_drop'):
+        notes.append(a.get('_info') or t)
     elif t == 'note':
         notes.append(a['text'])
     elif t == 'next':
@@ -564,6 +577,15 @@ def _execute(core, ag, iid, o, origin=None, manual=False, surface='Lark'):
     tgt = core.reply_target(it)
     acts = [dict(a) for a in o['actions']]
     infos, cross = [], []
+    from . import postgate
+    for a in acts:              # 审过的外发：按暂存的原命令发出（engine/postgate.py）；发不出就什么都不做
+        if a['type'] == 'post':
+            ok, info = postgate.release(int(a.get('id') or 0))
+            if not ok:
+                return False, f"待审外发 #{a.get('id')} 没发出，其余动作也没执行：{info}"
+            a['_info'] = info
+        elif a['type'] == 'post_drop':
+            a['_info'] = f"放弃了 {postgate.drop(item=iid)} 条待审外发"
     for a in acts:
         if a['type'] != 'reply':
             continue
@@ -856,7 +878,7 @@ def handle(core, ag, mid, text, root=None):
     for k, o in enumerate(opts, 1):
         rows.append(f"{k}. {o['label']}")
         for a in o['actions']:
-            rows.append('   · ' + ag.describe(a, label) + (a['text'][:300] if a['type'] == 'reply' else ''))
+            rows.append('   · ' + ag.describe(a, label) + (a['text'][:300] if a['type'] == 'reply' else post_md(a, 1500, md=False) if a['type'] == 'post' else ''))
     return say('\n'.join(rows))
 
 
