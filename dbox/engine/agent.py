@@ -634,15 +634,29 @@ def unanswered_reply(it):
     return bucket_mod().unanswered_reply(it)
 
 
-def buckets(items):
-    """{事项编号: 分类}，分类与新版界面一致（todo/running/waiting/snoozed/ended）。"""
+def buckets(items, now=None):
+    """{事项编号: 分类}，分类与新版界面一致（todo/running/waiting/snoozed/ended）。
+    「轮到我」里还没有能选的选项、且最近一次变化不到 bucket.PREPARE_GRACE_MIN 分钟的，分类是
+    preparing（出选项中）：哪个分类都不算，界面完全隐藏、Lark 不推不列（12-11，和 tui `_preparing` 同一口径）。"""
     with _conn() as c:
         try:
-            last = dict(c.execute('SELECT item_id, status FROM runs WHERE id IN (SELECT MAX(id) FROM runs GROUP BY item_id)'))
+            last = {r[0]: (r[1], r[2]) for r in c.execute(
+                'SELECT item_id, status, finished_at FROM runs WHERE id IN (SELECT MAX(id) FROM runs GROUP BY item_id)')}
         except sqlite3.OperationalError:
             last = {}
     bm = bucket_mod()
-    return {it['id']: bm.bucket_of(it, last.get(it['id'])) for it in items}
+    now_dt = now or datetime.now(tz())
+    out = {}
+    for it in items:
+        status, finished = last.get(it['id'], (None, None))
+        b = bm.bucket_of(it, status)
+        if b == bm.TODO and not it.get('pending_confirm') and not _has_usable_options(it['id']):
+            msgs = [m.get('time') for st in (it.get('watch_state') or {}).values() if isinstance(st, dict)
+                    for m in (st.get('recent') or []) if isinstance(m, dict)]
+            if bm.within_prepare_grace([it.get('changed_at'), finished, *msgs], now_dt):
+                b = bm.bucket_of(it, status, preparing=True)
+        out[it['id']] = b
+    return out
 
 
 def apply_digest(core, item_id, res, b_at_gen):
@@ -964,7 +978,7 @@ def _unused_cached(item_id, b):
 
 def _has_usable_options(item_id):
     """界面「轮到我」里这一项有没有能选的：最新一批没执行过的选项，且不早于最近一次执行结束；
-    或有一条我写的决定在等确认。和 tui `_preparing` 同一口径——没有的，界面先放「执行中」等它出选项（12-10）。"""
+    或有一条我写的决定在等确认。和 tui `_preparing` 同一口径——没有的，界面先藏起来等它出选项（12-11）。"""
     with _conn() as c:
         if c.execute("SELECT 1 FROM generations WHERE item_id=? AND kind='interpret' AND IFNULL(consumed,0)=0 LIMIT 1",
                      (item_id,)).fetchone():
@@ -1012,7 +1026,7 @@ def _pregen_skip(item_id, now_dt, min_gap_min):
 def pregenerate(core, limit=12, workers=2, min_gap_min=PREGEN_MIN_GAP_MIN, only_missing=False, exclude=()):
     """后台给「进行中」且缓存里没有当前现状选项的事项预先生成（cron 调用）。只写 agent.db。
     min_gap_min=0 用于我主动要求刷新：不受间隔限制，但仍跳过执行中的事项。
-    界面上还没有能选的选项的事项（_has_usable_options）不受间隔限制：没出好之前它们在「执行中」等着，
+    界面上还没有能选的选项的事项（_has_usable_options）不受间隔限制：没出好之前它们在界面上藏着，
     不进「轮到我」（12-10）。only_missing=True 只补这些（Lark 监听每几分钟跑一次）；exclude 是这轮不碰的事项。"""
     from concurrent.futures import ThreadPoolExecutor
     db = core.load()
@@ -1020,9 +1034,10 @@ def pregenerate(core, limit=12, workers=2, min_gap_min=PREGEN_MIN_GAP_MIN, only_
     # 预生成出来大多没人看（11-26 实测 3 天 867 次出选项里有相当一部分是这种）。
     # 等对方的事项他真打开时会当场生成，不影响用。
     now_dt = core.now()
-    bk = buckets(db['items'])
+    bk = buckets(db['items'], now_dt)
     def wanted(it):
-        if bk[it['id']] != 'todo' or it['id'] in exclude:
+        # preparing = 界面藏着在等出选项的「轮到我」事项，正是要补的
+        if bk[it['id']] not in ('todo', bucket_mod().PREPARING) or it['id'] in exclude:
             return False
         if not _has_usable_options(it['id']):
             return not _pregen_skip(it['id'], now_dt, 0)

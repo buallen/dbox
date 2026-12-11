@@ -72,10 +72,13 @@ def test_their_reply_after_mine_still_pulls_back():
         assert bucket.bucket_of(it) == "todo", flag
 
 
-def test_preparing_moves_my_turn_to_running():
-    # 12-10：还没出好选项的事项不进「轮到我」，先在「执行中」等
-    assert bucket.bucket_of(_item("todo"), preparing=True) == "running"
-    assert bucket.bucket_of(_item("waiting", **_reply(False, "2026-12-09 10:00")), preparing=True) == "running"
+def test_preparing_hides_my_turn_items():
+    # 12-11：还没出好选项的事项完全隐藏（不在任何分类，也不在「执行中」）
+    assert bucket.bucket_of(_item("todo"), preparing=True) == bucket.PREPARING
+    assert bucket.bucket_of(_item("waiting", **_reply(False, "2026-12-09 10:00")), preparing=True) == bucket.PREPARING
+    assert bucket.PREPARING not in bucket.BUCKETS
+    # 真在执行的照旧在「执行中」
+    assert bucket.bucket_of(_item("todo"), "running", preparing=True) == "running"
 
 
 def test_preparing_never_holds_back_a_decision_or_moves_other_tabs():
@@ -83,3 +86,12 @@ def test_preparing_never_holds_back_a_decision_or_moves_other_tabs():
     assert bucket.bucket_of(_item("waiting"), preparing=True) == "waiting"
     assert bucket.bucket_of(_item("snoozed"), preparing=True) == "snoozed"
     assert bucket.bucket_of(_item("done"), preparing=True) == "ended"
+
+
+def test_prepare_grace_is_ten_minutes_from_the_latest_change():
+    from datetime import datetime
+    assert bucket.PREPARE_GRACE_MIN == 10
+    marks = ["2026-12-11 09:00", None, "", "2026-12-11 09:20"]   # 取最晚的 09:20
+    assert bucket.within_prepare_grace(marks, datetime(2026, 12, 11, 9, 29))
+    assert not bucket.within_prepare_grace(marks, datetime(2026, 12, 11, 9, 30))
+    assert not bucket.within_prepare_grace([None, "bad"], datetime(2026, 12, 11, 9, 0))   # 无从计时不藏

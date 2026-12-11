@@ -249,9 +249,9 @@ def _tag_of(item: Item, run: Run | None) -> tuple[str, str]:
     return "", ""
 
 
-# 还没出好选项的事项先在「执行中」等，最多等这么久；过了还没出来就照旧进「轮到我」，
-# 用「下一步」兜底——出选项失败时不能把事项一直藏着（12-10）。
-PREPARE_GRACE_MIN = 30
+# 还没出好选项的事项完全隐藏（不在任何分类、不算「在跑」），最多藏 bucket.PREPARE_GRACE_MIN 分钟；
+# 过了还没出来就照旧进「轮到我」，用「下一步」兜底——出选项失败时不能把事项一直藏着（12-10/12-11）。
+PREPARE_GRACE_MIN = bucket_mod.PREPARE_GRACE_MIN
 
 
 def _preparing(vm: RowVM, interpreting: bool, now: datetime | None) -> bool:
@@ -261,10 +261,7 @@ def _preparing(vm: RowVM, interpreting: bool, now: datetime | None) -> bool:
         return False
     marks = [vm.item.changed_at, vm.run.finished_at if vm.run is not None else None]
     marks += [m.get("time") for m in latest_messages(vm.item, 1)]
-    since = max((d for d in map(_parse_ts, marks) if d is not None), default=None)
-    if since is None:
-        return False
-    return ((now or datetime.now(_tz())) - since).total_seconds() < PREPARE_GRACE_MIN * 60
+    return bucket_mod.within_prepare_grace(marks, now or datetime.now(_tz()))
 
 
 def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM]:
@@ -291,8 +288,6 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
         if (vm.bucket == bucket_mod.TODO and conn is not None
                 and _preparing(vm, item.id in interpreting, now)):
             vm.bucket = bucket_mod.bucket_of(raw, run_status, preparing=True)
-            if vm.bucket == bucket_mod.RUNNING and vm.tag != "new_report":
-                vm.tag, vm.tag_label = "preparing", tr("… 出选项中", "… preparing options")
         rows.append(vm)
     # Stable sorts keep the store order for exact ties. The second pass makes
     # priority the primary key without reversing the recency within each group.
@@ -304,9 +299,10 @@ def build_rows(store: Store, conn, *, now: datetime | None = None) -> list[RowVM
 
 
 def rows_for_tab(rows: list[RowVM], tab: str) -> list[RowVM]:
-    """「全部」之外，每个分类只看 `row.bucket`——判断只在 `dbox/bucket.py` 写一次（12-09）。"""
+    """「全部」之外，每个分类只看 `row.bucket`——判断只在 `dbox/bucket.py` 写一次（12-09）。
+    出选项中的（bucket.PREPARING）哪个分类都不显示，「全部」里也没有（12-11）。"""
     if tab == "all":
-        return rows
+        return [r for r in rows if r.bucket != bucket_mod.PREPARING]
     return [r for r in rows if r.bucket == tab]
 
 
@@ -483,6 +479,7 @@ def collect_stats(rows: list[RowVM], conn, cfg: dict[str, Any] | None = None,
                   last_refresh: str | None = None, now: datetime | None = None) -> HeaderStats:
     now = now or _now()
     cfg = cfg or {}
+    rows = rows_for_tab(rows, "all")     # 出选项中的事项隐藏，顶部各项计数也不算它们（12-11）
     counts = tab_counts(rows)
     run = active_run(conn)
     started = _parse_ts(run.started_at) if run else None
@@ -494,7 +491,7 @@ def collect_stats(rows: list[RowVM], conn, cfg: dict[str, Any] | None = None,
         pending=sum(1 for r in rows if r.tag == "pending_confirm"),
         unread=sum(1 for r in rows if r.item.unread),
         new_report=sum(1 for r in rows if r.tag == "new_report"),
-        # 「在跑」只算真在执行的；「执行中」分类里还有在等出选项的（_preparing）
+        # 「在跑」只算真在执行的（出选项中的事项已隐藏，本来也不在「执行中」）
         running=sum(1 for r in rows if r.run is not None and r.run.status in db_mod.RUN_IN_FLIGHT),
         failed=sum(1 for r in rows if r.tag == "failed"),
         spark=widgets.sparkline(activity_series(conn, now)),

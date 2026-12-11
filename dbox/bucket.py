@@ -12,10 +12,18 @@ runs live in agent.db, so a value written into items.json goes stale at once.
 """
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from typing import Any, Iterable
 
 TODO, RUNNING, WAITING, SNOOZED, ENDED = "todo", "running", "waiting", "snoozed", "ended"
 BUCKETS = (TODO, RUNNING, WAITING, SNOOZED, ENDED)
+# Not a tab: an item whose options are still being generated is hidden everywhere
+# (no tab, not "All", not counted as running) until they are ready (12-11).
+PREPARING = "preparing"
+# How long such an item may stay hidden, counted from its latest change (you
+# edited it, a run ended, a message came in). Past this it falls back to My turn
+# with its 下一步, so a generation that keeps failing cannot hide it (12-11: 30 → 10).
+PREPARE_GRACE_MIN = 10
 RUN_IN_FLIGHT = ("queued", "running")
 _ENDED = ("done", "archived")
 # history `by` values that mean "you did this yourself" (legacy writes kan, the TUI tui/user)
@@ -48,6 +56,25 @@ def unanswered_reply(item: dict[str, Any]) -> dict[str, Any] | None:
     return last if str(last["time"]) > max(mine, default="") else None
 
 
+def _ts(s: Any) -> datetime | None:
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(str(s)[:19], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def within_prepare_grace(marks: Iterable[Any], now: datetime) -> bool:
+    """True while the latest of `marks` (local `%Y-%m-%d %H:%M` stamps; None/blank
+    ignored) is less than PREPARE_GRACE_MIN minutes before `now`. No usable mark →
+    False: with nothing to count from, the item is not held back."""
+    since = max((d for d in map(_ts, marks) if d is not None), default=None)
+    if since is None:
+        return False
+    return (now.replace(tzinfo=None) - since).total_seconds() < PREPARE_GRACE_MIN * 60
+
+
 def bucket_of(item: dict[str, Any], run_status: str | None = None, *, preparing: bool = False) -> str:
     """The tab for `item`, given the status of its latest run (None if never run).
 
@@ -56,9 +83,10 @@ def bucket_of(item: dict[str, Any], run_status: str | None = None, *, preparing:
     - todo → todo; waiting → todo when a decision you wrote awaits your
       confirmation or the counterpart replied and you have not acted, else waiting
     - `preparing` (the caller says the options are still being generated): an
-      item that would be My turn waits under running instead, so My turn only
-      lists items you can act on (12-10). A decision awaiting your confirmation
-      is never held back. Callers that cannot see options leave it False.
+      item that would be My turn is hidden (PREPARING, no tab) instead, so My
+      turn only lists items you can act on (12-10; hidden rather than parked
+      under running since 12-11). A decision awaiting your confirmation is
+      never held back. Callers that cannot see options leave it False.
     """
     status = str(item.get("status") or "")
     if run_status in RUN_IN_FLIGHT:
@@ -70,5 +98,5 @@ def bucket_of(item: dict[str, Any], run_status: str | None = None, *, preparing:
     if status == "waiting" and not item.get("pending_confirm") and unanswered_reply(item) is None:
         return WAITING
     if preparing and not item.get("pending_confirm"):
-        return RUNNING
+        return PREPARING
     return TODO

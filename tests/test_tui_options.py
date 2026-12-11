@@ -177,7 +177,7 @@ def test_last_exec_failure_shows_until_you_act_again():
     assert last_exec_failure(SimpleNamespace(history=[])) is None
 
 
-# ---- 12-10：还没出好选项的事项先在「执行中」等，不进「轮到我」 ----
+# ---- 12-10/12-11：还没出好选项的事项完全隐藏，不进「轮到我」也不在「执行中」 ----
 
 def _rows_at(store_items, conn, tmp_path: Path, now: str):
     from datetime import datetime
@@ -194,21 +194,22 @@ def _store_gen(conn, at: str, *, kind: str = "suggest", consumed: int = 0) -> No
     conn.commit()
 
 
-def test_item_without_options_waits_under_running(conn, tmp_path: Path) -> None:
-    row = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0]
-    assert row.bucket == "running" and row.tag == "preparing"
-    assert "出选项中" in row.tag_label
+def test_item_without_options_is_hidden_from_every_tab(conn, tmp_path: Path) -> None:
+    rows = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")
+    assert rows[0].bucket == "preparing"
+    for key, _ in app_mod.TABS:
+        assert app_mod.rows_for_tab(rows, key) == [], key
 
 
 def test_item_shows_in_my_turn_once_options_exist(conn, tmp_path: Path) -> None:
     _store_gen(conn, "2026-12-01 18:22")
     row = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0]
-    assert row.bucket == "todo" and row.tag != "preparing"
+    assert row.bucket == "todo"
 
 
 def test_used_options_do_not_count(conn, tmp_path: Path) -> None:
     _store_gen(conn, "2026-12-01 18:22", consumed=1)
-    assert _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0].bucket == "running"
+    assert _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0].bucket == "preparing"
 
 
 def test_options_older_than_the_last_run_do_not_count(conn, tmp_path: Path) -> None:
@@ -216,7 +217,7 @@ def test_options_older_than_the_last_run_do_not_count(conn, tmp_path: Path) -> N
     conn.execute("INSERT INTO runs (item_id, instruction, status, finished_at) VALUES ('D01','x','done','2026-12-01 18:21')")
     conn.commit()
     row = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")[0]
-    assert row.bucket == "running" and row.tag == "new_report"     # 新报告的标记不被盖掉
+    assert row.bucket == "preparing"
 
 
 def test_typed_decision_awaiting_confirmation_is_not_held_back(conn, tmp_path: Path) -> None:
@@ -225,12 +226,20 @@ def test_typed_decision_awaiting_confirmation_is_not_held_back(conn, tmp_path: P
 
 
 def test_falls_back_to_my_turn_when_options_never_come(conn, tmp_path: Path) -> None:
-    # 出选项失败时不能一直藏着：从最后一次变化起超过 PREPARE_GRACE_MIN 就照旧进「轮到我」
-    rows = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:51")
-    assert rows[0].bucket == "todo"
+    # 出选项失败时不能一直藏着：从最后一次变化（18:20 对方来消息）起满 10 分钟就照旧进「轮到我」
+    assert app_mod.PREPARE_GRACE_MIN == 10
+    assert _rows_at([_item()], conn, tmp_path, "2026-12-01 18:29")[0].bucket == "preparing"
+    assert _rows_at([_item()], conn, tmp_path, "2026-12-01 18:30")[0].bucket == "todo"
 
 
-def test_header_running_count_only_counts_real_runs(conn, tmp_path: Path) -> None:
-    rows = _rows_at([_item()], conn, tmp_path, "2026-12-01 18:25")
+def test_hidden_items_are_not_counted_in_the_header(conn, tmp_path: Path) -> None:
+    rows = _rows_at([_item(), _item(id="D02", status="waiting", watch_state={})], conn, tmp_path, "2026-12-01 18:25")
     stats = app_mod.collect_stats(rows, conn)
-    assert stats.counts["running"] == 1 and stats.running == 0
+    assert stats.counts["running"] == 0 and stats.running == 0 and stats.counts["todo"] == 0
+    assert stats.counts["all"] == 1 and stats.total == 1          # 只剩等对方的 D02
+
+
+def test_pending_confirmation_shows_even_without_options(conn, tmp_path: Path) -> None:
+    # 我写的决定在等确认时照常显示在「轮到我」
+    rows = _rows_at([_item(pending_confirm=True)], conn, tmp_path, "2026-12-01 18:25")
+    assert rows[0].bucket == "todo"

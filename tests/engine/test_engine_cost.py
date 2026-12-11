@@ -163,3 +163,39 @@ def test_lark_fill_backs_off_after_a_failure():
     assert a.pregenerate.call_args.kwargs['exclude'] == {'D9'}
     larkd.fill_missing_options(mock.Mock(), a, failed, now=1000 + larkd.OPTIONS_RETRY_S + 1)
     assert a.pregenerate.call_args.kwargs['exclude'] == set()
+
+
+# ---- 12-11：引擎 buckets() 和界面同一口径——出选项中的事项是 preparing，不推不列，但预生成照样补 ----
+
+def test_engine_buckets_hide_items_without_options():
+    now = datetime(2026, 12, 11, 10, 0)
+    fresh = dict(_it('B1'), changed_at='2026-12-11 09:55')
+    old = dict(_it('B2'), changed_at='2026-12-11 09:45')            # 超过 10 分钟 → 兜底回「轮到我」
+    confirm = dict(_it('B3'), changed_at='2026-12-11 09:55', pending_confirm=True)
+    has = dict(_it('B4'), changed_at='2026-12-11 09:55')
+    _gen_opts('B4', '2026-12-11 09:56')
+    waiting = dict(_it('B5'), status='waiting', changed_at='2026-12-11 09:55')
+    bk = ag.buckets([fresh, old, confirm, has, waiting], now)
+    assert bk == {'B1': 'preparing', 'B2': 'todo', 'B3': 'todo', 'B4': 'todo', 'B5': 'waiting'}
+
+
+def test_engine_buckets_count_from_the_latest_run_end():
+    _gen_opts('B6', '2026-12-11 09:00')
+    with ag._runs_conn() as c:
+        c.execute("INSERT INTO runs(item_id, instruction, status, finished_at) VALUES ('B6', 'x', 'done', '2026-12-11 09:58')")
+    it = dict(_it('B6'), changed_at='2026-12-11 08:00')
+    assert ag.buckets([it], datetime(2026, 12, 11, 10, 0)) == {'B6': 'preparing'}
+    assert ag.buckets([it], datetime(2026, 12, 11, 10, 8)) == {'B6': 'todo'}
+
+
+def test_pregenerate_fills_hidden_items():
+    core = mock.Mock()
+    core.load.return_value = {'items': [_it('B7'), _it('B8')]}
+    core.now.return_value = datetime(2026, 12, 10, 17, 40)
+    core.reply_target.return_value = None
+    with mock.patch.object(ag, 'suggest', return_value=({'options': [{'label': 'x', 'actions': []}]}, None)) as sg, \
+            mock.patch.object(ag, 'cache_put'), mock.patch.object(ag, 'apply_digest'), \
+            mock.patch.object(ag, 'others_text', return_value=('', None)), \
+            mock.patch.object(ag, 'buckets', return_value={'B7': 'preparing', 'B8': 'waiting'}):
+        ag.pregenerate(core, only_missing=True)
+    assert [c.args[0]['id'] for c in sg.call_args_list] == ['B7']
